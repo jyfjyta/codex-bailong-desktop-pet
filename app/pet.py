@@ -284,7 +284,7 @@ class Pet(QWidget):
                 self.play(self.manifest.get('dragAnimation') or self.idles[0],'drag')
             if self.dragging:
                 self.move(self.origin+delta)
-                self.position_bubble()
+                if self.bubble.isVisible():self.position_bubble()
     def mouseReleaseEvent(self,event):
         if event.button()!=Qt.MouseButton.LeftButton:return
         if self.dragging:

@@ -179,14 +179,16 @@ class TypingCompanionRenderer:
         self.bob_spring = Spring(0.0, hz=4.6, damping=0.84)
         self.pet_lean_spring = Spring(0.0, hz=4.8, damping=0.88)
 
-        # KuroCat-inspired drag lift, pendulum swing & landing squash springs
-        self.drag_spring = Spring(0.0, hz=6.2, damping=0.78)
-        self.drag_swing_spring = Spring(0.0, hz=3.6, damping=0.52)
-        self.squash_spring = Spring(0.0, hz=7.5, damping=0.58)
+        # KuroCat-inspired drag lift, smooth underdamped pendulum & landing squash springs
+        self.drag_spring = Spring(0.0, hz=7.2, damping=0.86)
+        self.drag_swing_spring = Spring(0.0, hz=2.35, damping=0.40)
+        self.squash_spring = Spring(0.0, hz=7.5, damping=0.62)
         self.is_dragging = False
         self.drag_amount = 0.0
         self.drag_swing = 0.0
         self.drag_vel_x = 0.0
+        self._drag_raw_vx = 0.0
+        self._drag_sample_at = -100.0
         self._shake_x_dir = 0
         self._shake_x_opp = 0.0
         self._shake_x_times: list[float] = []
@@ -471,9 +473,11 @@ class TypingCompanionRenderer:
         self.drag_amount = 0.0
         self.drag_swing = 0.0
         self.drag_vel_x = 0.0
-        self.drag_spring = Spring(0.0, hz=6.2, damping=0.78)
-        self.drag_swing_spring = Spring(0.0, hz=3.6, damping=0.52)
-        self.squash_spring = Spring(0.0, hz=7.5, damping=0.58)
+        self._drag_raw_vx = 0.0
+        self._drag_sample_at = -100.0
+        self.drag_spring = Spring(0.0, hz=7.2, damping=0.86)
+        self.drag_swing_spring = Spring(0.0, hz=2.35, damping=0.40)
+        self.squash_spring = Spring(0.0, hz=7.5, damping=0.62)
         self._reset_shake_detector()
         self.dizzy_until = 0.0
         self.dizzy_amount = 0.0
@@ -510,20 +514,23 @@ class TypingCompanionRenderer:
         self._next_idle_act_at = now + random.uniform(8.5, 14.5)
 
     def set_dragging(self, dragging: bool, now: float) -> None:
-        """Enter or exit live lifted-drag state with pendulum inertia and landing squash."""
+        """Enter or exit live lifted-drag state with smooth pendulum inertia and landing squash."""
         was_active = self.is_dragging
         self.is_dragging = bool(dragging)
         if self.is_dragging:
             self._wake_up(now)
             self._cancel_idle_vignette(now)
             self.drag_vel_x = 0.0
+            self._drag_raw_vx = 0.0
+            self._drag_sample_at = now
             if not was_active:
                 self._reset_shake_detector()
-                self.drag_spring.kick(2.4)
-                self.drag_swing_spring.kick(random.choice((-1.6, 1.6)))
-                self.squash_spring.kick(-2.2)
+                self.drag_spring.kick(1.8)
+                self.drag_swing_spring.kick(random.choice((-0.75, 0.75)))
+                self.squash_spring.kick(-1.4)
         else:
             self.drag_vel_x = 0.0
+            self._drag_raw_vx = 0.0
             self._reset_shake_detector()
             if was_active and self.drag_amount > 0.20:
                 self._on_drag_land(now)
@@ -531,10 +538,10 @@ class TypingCompanionRenderer:
     def update_drag_velocity(self, vx: float, vy: float, now: float) -> None:
         if not self.is_dragging:
             return
-        cx = max(-2.8, min(2.8, float(vx)))
-        cy = max(-2.8, min(2.8, float(vy)))
-        self.drag_vel_x = self.drag_vel_x * 0.42 + cx * 0.58
-        self.drag_swing_spring.kick(-cx * 2.0)
+        cx = max(-2.6, min(2.6, float(vx)))
+        cy = max(-2.6, min(2.6, float(vy)))
+        self._drag_raw_vx = cx
+        self._drag_sample_at = now
         if not self.privacy_mode:
             self._record_drag_shake(cx, cy, now)
 
@@ -1137,19 +1144,25 @@ class TypingCompanionRenderer:
         return extra_lean, extra_bob, look_gx, look_gy
 
     def step(self, now: float, dt: float) -> None:
-        dt = min(0.05, max(0.001, dt))
+        if dt <= 1e-5:
+            return
+        dt = min(0.05, dt)
         self.elapsed += dt
         self._last_step_now = now
 
-        # Drag lift, pendulum swing & landing squash springs
-        self.drag_amount = max(0.0, min(1.12, self.drag_spring.step(1.0 if self.is_dragging else 0.0, dt)))
-        drag_swing_target = (
-            max(-2.0, min(2.0, -self.drag_vel_x * 1.05 + math.sin(self.elapsed * 3.8) * 0.36))
-            if self.is_dragging
-            else 0.0
-        )
-        self.drag_swing = max(-2.2, min(2.2, self.drag_swing_spring.step(drag_swing_target, dt)))
-        self.drag_vel_x *= math.exp(-5.5 * dt)
+        # Drag lift, smooth underdamped pendulum (velocity + acceleration inertia) & landing squash springs
+        self.drag_amount = max(0.0, min(1.08, self.drag_spring.step(1.0 if self.is_dragging else 0.0, dt)))
+        if self.is_dragging:
+            raw_vx = self._drag_raw_vx if (now - self._drag_sample_at) <= 0.055 else 0.0
+            prev_vx = self.drag_vel_x
+            smooth_alpha = 1.0 - math.exp(-dt / 0.050)
+            self.drag_vel_x += (raw_vx - self.drag_vel_x) * smooth_alpha
+            accel_x = max(-16.0, min(16.0, (self.drag_vel_x - prev_vx) / max(0.004, dt)))
+            drag_swing_target = -(self.drag_vel_x * 1.10 + accel_x * 0.055)
+        else:
+            self.drag_vel_x *= math.exp(-12.0 * dt)
+            drag_swing_target = 0.0
+        self.drag_swing = self.drag_swing_spring.step(drag_swing_target, dt)
         self.squash_spring.step(0.0, dt)
 
         # Dizzy continuous channel (orbiting golden stars + subtle drunken wobble)
@@ -1441,25 +1454,27 @@ class TypingCompanionRenderer:
         return 0.0, rot_deg, scale_x, scale_y, self.deck.DESK_PIVOT_Y
 
     def _draw_lifted_body(self, painter: QPainter, scaled: dict[str, QPixmap], now: float, lift_alpha: float) -> None:
-        """Render full-body Q-version Bailong clutching her mini-keyboard with live scruff-pivoted pendulum swing."""
+        """Render full-body Q-version Bailong clutching her mini-keyboard with silky scruff-pivoted pendulum swing."""
         pm = scaled.get('bongo_drag_lifted')
         if pm is None or pm.isNull():
             pm = self.ensure_sprites().get('bongo_drag_lifted')
         if pm is None or pm.isNull():
             return
         d = min(1.0, max(0.0, self.drag_amount))
-        sq = max(-0.08, min(0.08, self.squash_spring.x * 0.014))
-        wiggle = math.sin(self.elapsed * 9.5) * 0.014 * d
-        dizzy_wobble = math.sin(self.dizzy_phase * 0.8) * 4.2 * self.dizzy_amount
+        sq = max(-0.07, min(0.07, self.squash_spring.x * 0.012))
+        hover_breath = math.sin(self.elapsed * 3.6) * 0.009 * d
+        dizzy_wobble = math.sin(self.dizzy_phase * 0.8) * 3.6 * self.dizzy_amount
+        # Single gentle low-frequency hover sway when held still, attenuated while swinging fast
+        still_weight = max(0.0, 1.0 - abs(self.drag_swing) * 0.65)
+        hover_sway = math.sin(self.elapsed * 2.8) * 1.5 * d * still_weight
+        # Smooth tanh soft-saturation prevents any harsh wall-snap at extreme fling speeds.
         # Qt rotate(+deg) is clockwise (bottom swings left); drag_swing > 0 when dragging left,
         # so negate drag_swing to let the hanging body lag behind the drag direction naturally.
-        rot_deg = max(
-            -16.0,
-            min(16.0, -self.drag_swing * 8.5 + math.sin(self.elapsed * 7.8) * 1.8 * d + dizzy_wobble),
-        )
-        scale_x = 1.0 - 0.025 * d + sq + wiggle
-        scale_y = 1.0 + 0.030 * d - sq - wiggle
-        lift_y = -2.5 * d + (1.0 - lift_alpha) * 6.0
+        raw_deg = -self.drag_swing * 12.0 + hover_sway + dizzy_wobble
+        rot_deg = 16.5 * math.tanh(raw_deg / 16.5)
+        scale_x = 1.0 - 0.022 * d + sq + hover_breath
+        scale_y = 1.0 + 0.026 * d - sq - hover_breath
+        lift_y = -2.2 * d + (1.0 - lift_alpha) * 5.0
 
         pivot_x = COMPANION_W * 0.5
         pivot_y = 26.0

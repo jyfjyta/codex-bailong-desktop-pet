@@ -581,9 +581,6 @@ class DesktopPet(EnhancedPet):
                 tc=self.ensure_typing_companion()
                 if not getattr(self,'_tc_dragging',False):
                     self._tc_dragging=True;tc.set_dragging(True)
-                if prev is not None:
-                    dt_s=max(0.008,now_s-prev[0])
-                    tc.update_drag_velocity((cx-prev[1])/dt_s/600.0,(cy-prev[2])/dt_s/600.0)
     def mouseReleaseEvent(self,event):
         if event.button()!=Qt.MouseButton.LeftButton:return
         if getattr(self,'_suppress_click',False) or getattr(self,'_gesture_hidden',False):

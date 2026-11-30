@@ -53,6 +53,7 @@ class TypingCompanionController(QObject):
 
         self._last_cursor_gx: float | None = None
         self._last_cursor_gy: float | None = None
+        self._drag_last_win_pos: tuple[int, int] | None = None
         self._last_clock = time.perf_counter()
         self.timer = QTimer(self)
         self.timer.setTimerType(Qt.TimerType.PreciseTimer)
@@ -185,6 +186,7 @@ class TypingCompanionController(QObject):
         if not self.active or self._paused:
             return
         now = time.perf_counter()
+        self._drag_last_win_pos = (int(self.pet.x()), int(self.pet.y())) if active else None
         self.renderer.set_dragging(active, now)
         self._ensure_fast_clock()
         self.pet.update()
@@ -195,7 +197,6 @@ class TypingCompanionController(QObject):
         now = time.perf_counter()
         self.renderer.update_drag_velocity(vx, vy, now)
         self._ensure_fast_clock()
-        self.pet.update()
 
     def is_dizzy(self) -> bool:
         return self.renderer.is_dizzy(time.perf_counter())
@@ -367,6 +368,8 @@ class TypingCompanionController(QObject):
             elif kind == 'privacy_key':
                 self.renderer.on_privacy_pulse(now)
             elif kind == 'mouse_move':
+                if self.renderer.is_dragging:
+                    continue
                 if sys.platform == 'win32':
                     # On Windows DPI-scaled desktops, QCursor.pos() returns DIPs matching QScreen.geometry().
                     pos = QCursor.pos()
@@ -391,6 +394,10 @@ class TypingCompanionController(QObject):
         now = time.perf_counter()
         if self._drain_events(now):
             self._ensure_fast_clock()
+            # During active dragging, let the steady 60fps PreciseTimer drive physics & repaint
+            # cleanly in lockstep instead of bursting off-cadence steps on every global mouse pixel.
+            if self.renderer.is_dragging:
+                return
             dt = now - self._last_clock
             self._last_clock = now
             self.renderer.step(now, dt)
@@ -407,16 +414,25 @@ class TypingCompanionController(QObject):
         now = time.perf_counter()
         self._drain_events(now)
 
-        # Always track user's real global mouse cursor smoothly for Live2D eye gaze & mouse position
-        if QApplication.platformName() in ('cocoa', 'windows'):
+        dt = now - self._last_clock
+        self._last_clock = now
+
+        if self.renderer.is_dragging:
+            # Frame-synced window displacement sampling gives smooth, jitter-free pendulum inertia
+            cur_pos = (int(self.pet.x()), int(self.pet.y()))
+            if self._drag_last_win_pos is not None and dt > 1e-4:
+                dx = float(cur_pos[0] - self._drag_last_win_pos[0])
+                dy = float(cur_pos[1] - self._drag_last_win_pos[1])
+                self.renderer.update_drag_velocity(dx / dt / 600.0, dy / dt / 600.0, now)
+            self._drag_last_win_pos = cur_pos
+        elif QApplication.platformName() in ('cocoa', 'windows'):
+            # Always track user's real global mouse cursor smoothly for Live2D eye gaze & mouse position
             pos = QCursor.pos()
             gx, gy = float(pos.x()), float(pos.y())
             if self._update_cursor_eye_vector(gx, gy, now):
                 nx, ny = self._screen_norm_cursor(gx, gy)
                 self.renderer.on_mouse_move(nx, ny, now)
 
-        dt = now - self._last_clock
-        self._last_clock = now
         self.renderer.step(now, dt)
         self.pet.update()
 
