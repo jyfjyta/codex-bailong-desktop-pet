@@ -115,6 +115,7 @@ def build(release_version: str | None = None, make_zip: bool = True) -> Path:
         f'{APP_NAME}.exe',
         'app/branding/bailong.ico',
         'app/typing_companion/assets/bongo_body_idle.png',
+        'app/typing_companion/assets/bongo_drag_lifted.png',
         'app/material_catalog.json',
         'app/book_catalog.json',
     ):

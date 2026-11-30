@@ -184,9 +184,17 @@ class TypingCompanionTests(unittest.TestCase):
         self.assertTrue(r.is_dizzy(t_sh + 0.05))
         self.assertGreater(r.dizzy_amount, 0.05)
 
-        # Release drag -> landing squash + 2 dust particles
+        # Release drag -> landing squash + 2 dust particles at bottom desk corners
         r.set_dragging(False, t_sh + 0.1)
-        self.assertTrue(any(pt.kind == 'dust' for pt in r.particles))
+        dust_pts = [pt for pt in r.particles if pt.kind == 'dust']
+        self.assertGreaterEqual(len(dust_pts), 2)
+        self.assertTrue(all(pt.y >= 165.0 for pt in dust_pts))
+        # Sitting-body transform must keep lift_y == 0 and rot_deg within ±3° so cropped bottom edge never exposes
+        lift_y, rot_deg, _, _, pivot_y = r._body_transform_params(t_sh + 0.12)
+        self.assertEqual(lift_y, 0.0)
+        self.assertLessEqual(abs(rot_deg), 3.0)
+        self.assertEqual(pivot_y, r.deck.DESK_PIVOT_Y)
+        self.assertEqual(r.choose_expression(t_sh + 0.12), 'angry')
 
         # Cheek stroke -> wink + progressive blush; fast pointer -> curious; idle 28s -> doze_nod vignette
         r.reset_transient(80.0)

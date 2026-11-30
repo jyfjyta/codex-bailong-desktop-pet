@@ -104,6 +104,10 @@ class TypingCompanionRenderer:
     CHAR_DRAW_H = 228.0
     CHAR_ORIGIN_X = 26.0
     CHAR_ORIGIN_Y = -6.0
+    LIFT_DRAW_W = 220.0
+    LIFT_DRAW_H = 220.0
+    LIFT_ORIGIN_X = (COMPANION_W - LIFT_DRAW_W) * 0.5
+    LIFT_ORIGIN_Y = 12.0
 
     SPRITE_NAMES: tuple[str, ...] = (
         'bongo_body_idle',
@@ -116,6 +120,7 @@ class TypingCompanionRenderer:
         'bongo_body_smug',
         'bongo_body_flustered',
         'bongo_body_shy',
+        'bongo_drag_lifted',
         'bongo_sclera',
         'bongo_irises',
         'bongo_eye_frame',
@@ -363,6 +368,7 @@ class TypingCompanionRenderer:
             'bongo_body_smug',
             'bongo_body_flustered',
             'bongo_body_shy',
+            'bongo_drag_lifted',
             'bongo_sclera',
             'bongo_irises',
             'bongo_eye_frame',
@@ -389,13 +395,13 @@ class TypingCompanionRenderer:
         if self.manual_expr and now < self.manual_expr_until:
             return self.manual_expr
         if now < self.dizzy_until or self.dizzy_amount > 0.25:
-            return 'flustered'
+            return 'angry'
         if now < self.angry_until:
             return 'angry'
         if now < self.flustered_until:
             return 'flustered'
         if self.is_dragging or self.drag_amount > 0.35:
-            return 'flustered'
+            return 'angry'
         if now < self.starry_until or now < self.celebrate_until:
             return 'starry'
         if self.pet_energy > 0.22 or now < self.happy_until:
@@ -577,15 +583,15 @@ class TypingCompanionRenderer:
             self.dizzy_until = max(self.dizzy_until, now + 2.4)
         self.squash_spring.kick(4.4)
         self.bob_spring.kick(9.0)
-        for side in (-1.0, 1.0):
+        for side, px_x, px_y in ((-1.0, 34.0, 178.0), (1.0, 244.0, 200.0)):
             if len(self.particles) < 12:
                 self.particles.append(
                     FxParticle(
                         kind='dust',
-                        x=140.0 + side * 52.0,
-                        y=142.0,
-                        vx=side * 28.0,
-                        vy=-10.0 - random.uniform(0.0, 6.0),
+                        x=px_x,
+                        y=px_y,
+                        vx=side * 24.0,
+                        vy=-12.0 - random.uniform(0.0, 5.0),
                         life=1.0,
                     )
                 )
@@ -1420,20 +1426,59 @@ class TypingCompanionRenderer:
         return 'none'
 
     def _body_transform_params(self, now: float) -> tuple[float, float, float, float, float]:
-        """Compute (lift_y, rot_deg, scale_x, scale_y, pivot_y) combining drag lift, swing, squash, breath & dizzy wobble."""
+        """Compute sitting-body (lift_y, rot_deg, scale_x, scale_y, pivot_y) strictly anchored to desk edge."""
         d = min(1.0, max(0.0, self.drag_amount))
-        sq = max(-0.12, min(0.12, self.squash_spring.x * 0.016))
+        sq = max(-0.10, min(0.10, self.squash_spring.x * 0.014))
         breath_sy = 0.007 * math.sin(self.breath_phase) * (1.0 - d)
-        lift_y = -6.5 * d
-        dizzy_wobble = math.sin(self.dizzy_phase * 0.8) * 5.2 * self.dizzy_amount
+        dizzy_wobble = math.sin(self.dizzy_phase * 0.8) * 2.4 * self.dizzy_amount
         angry_shiver = 0.0
         if now < self.angry_until and (now - self._expr_changed_at) < 0.35:
-            angry_shiver = math.sin(now * 58.0) * 1.4
-        rot_deg = math.degrees(self.pet_lean_spring.x) + self.drag_swing * 11.5 * d + dizzy_wobble + angry_shiver
-        scale_x = 1.0 - 0.05 * d + sq
-        scale_y = 1.0 + 0.07 * d - sq + breath_sy
-        pivot_y = self.CHAR_ORIGIN_Y + 28.0 if d > 0.1 else self.deck.DESK_PIVOT_Y
-        return lift_y, rot_deg, scale_x, scale_y, pivot_y
+            angry_shiver = math.sin(now * 58.0) * 1.1
+        raw_rot = math.degrees(self.pet_lean_spring.x) + dizzy_wobble + angry_shiver
+        rot_deg = max(-3.0, min(3.0, raw_rot))
+        scale_x = 1.0 + sq
+        scale_y = 1.0 - sq + breath_sy
+        return 0.0, rot_deg, scale_x, scale_y, self.deck.DESK_PIVOT_Y
+
+    def _draw_lifted_body(self, painter: QPainter, scaled: dict[str, QPixmap], now: float, lift_alpha: float) -> None:
+        """Render full-body Q-version Bailong clutching her mini-keyboard with live scruff-pivoted pendulum swing."""
+        pm = scaled.get('bongo_drag_lifted')
+        if pm is None or pm.isNull():
+            pm = self.ensure_sprites().get('bongo_drag_lifted')
+        if pm is None or pm.isNull():
+            return
+        d = min(1.0, max(0.0, self.drag_amount))
+        sq = max(-0.08, min(0.08, self.squash_spring.x * 0.014))
+        wiggle = math.sin(self.elapsed * 9.5) * 0.014 * d
+        dizzy_wobble = math.sin(self.dizzy_phase * 0.8) * 4.2 * self.dizzy_amount
+        # Qt rotate(+deg) is clockwise (bottom swings left); drag_swing > 0 when dragging left,
+        # so negate drag_swing to let the hanging body lag behind the drag direction naturally.
+        rot_deg = max(
+            -16.0,
+            min(16.0, -self.drag_swing * 8.5 + math.sin(self.elapsed * 7.8) * 1.8 * d + dizzy_wobble),
+        )
+        scale_x = 1.0 - 0.025 * d + sq + wiggle
+        scale_y = 1.0 + 0.030 * d - sq - wiggle
+        lift_y = -2.5 * d + (1.0 - lift_alpha) * 6.0
+
+        pivot_x = COMPANION_W * 0.5
+        pivot_y = 26.0
+        dest = QRectF(
+            self.LIFT_ORIGIN_X,
+            self.LIFT_ORIGIN_Y + lift_y,
+            self.LIFT_DRAW_W,
+            self.LIFT_DRAW_H,
+        )
+        painter.save()
+        painter.setOpacity(max(0.0, min(1.0, lift_alpha)))
+        painter.translate(pivot_x, pivot_y)
+        if abs(rot_deg) >= 0.05:
+            painter.rotate(rot_deg)
+        if abs(scale_x - 1.0) >= 0.002 or abs(scale_y - 1.0) >= 0.002:
+            painter.scale(scale_x, scale_y)
+        painter.translate(-pivot_x, -pivot_y)
+        painter.drawPixmap(dest, pm, QRectF(pm.rect()))
+        painter.restore()
 
     def paint(self, painter: QPainter, target_rect: QRectF, dpr: float, now: float) -> None:
         painter.save()
@@ -1451,57 +1496,70 @@ class TypingCompanionRenderer:
         scaled = self._scaled_sprites(body_pw, body_ph)
         expr = self.choose_expression(now)
 
-        # Layer 1: Slim compact Q-version Bailong upper body behind the +9.65° BongoCat desk
-        self._draw_bongo_body(painter, scaled, expr, now)
-
-        # Layer 2: +9.65° BongoCat-tilted desk mat + live 180° 3D mechanical keyboard + live 3D downward mouse
-        pw = max(1, round(target_rect.width() * dpr))
-        ph = max(1, round(target_rect.height() * dpr))
-        deck_pm = self.deck.static_deck_pixmap(pw, ph)
         d_clamped = min(1.0, max(0.0, self.drag_amount))
-        painter.save()
-        if d_clamped > 0.01:
-            painter.setOpacity(1.0 - 0.16 * d_clamped)
-            painter.translate(0.0, 2.6 * d_clamped)
-        painter.drawPixmap(QRectF(0.0, 0.0, COMPANION_W, COMPANION_H), deck_pm, QRectF(deck_pm.rect()))
-
-        painter.save()
-        painter.translate(self.deck.DESK_PIVOT_X, self.deck.DESK_PIVOT_Y)
-        painter.rotate(self.deck.TILT_DEG)
-        if not self.privacy_mode:
-            for key_id, amount in self.pressed_keys.items():
-                pk = self.deck.keys.get(key_id)
-                if pk is not None:
-                    self.deck._paint_keycap(
-                        painter,
-                        pk,
-                        pressed=amount,
-                        font_alpha=self._font_key_alpha,
-                        font_mod=self._font_key_mod,
-                    )
+        has_lifted_art = not scaled.get('bongo_drag_lifted', QPixmap()).isNull()
+        if has_lifted_art and d_clamped > 0.01:
+            sit_alpha = max(0.0, min(1.0, 1.0 - d_clamped * 1.45))
+            lift_alpha = max(0.0, min(1.0, d_clamped * 1.55))
         else:
-            self._draw_privacy_shield_local(painter)
+            sit_alpha = 1.0
+            lift_alpha = 0.0
 
-        self._draw_3d_downward_mouse_local(painter)
-        painter.restore()
-        painter.restore()
-
-        for rp in self.ripples:
+        if sit_alpha > 0.01:
             painter.save()
-            painter.setPen(QPen(QColor(156, 128, 224, int(205 * max(0.0, rp.life))), 1.7))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawEllipse(QPointF(rp.x, rp.y), rp.r, rp.r * 0.56)
+            if sit_alpha < 0.999:
+                painter.setOpacity(sit_alpha)
+                painter.translate(0.0, 4.0 * d_clamped)
+
+            # Layer 1: Slim compact Q-version Bailong upper body behind the +9.65° BongoCat desk
+            self._draw_bongo_body(painter, scaled, expr, now)
+
+            # Layer 2: +9.65° BongoCat-tilted desk mat + live 180° 3D mechanical keyboard + live 3D downward mouse
+            pw = max(1, round(target_rect.width() * dpr))
+            ph = max(1, round(target_rect.height() * dpr))
+            deck_pm = self.deck.static_deck_pixmap(pw, ph)
+            painter.drawPixmap(QRectF(0.0, 0.0, COMPANION_W, COMPANION_H), deck_pm, QRectF(deck_pm.rect()))
+
+            painter.save()
+            painter.translate(self.deck.DESK_PIVOT_X, self.deck.DESK_PIVOT_Y)
+            painter.rotate(self.deck.TILT_DEG)
+            if not self.privacy_mode:
+                for key_id, amount in self.pressed_keys.items():
+                    pk = self.deck.keys.get(key_id)
+                    if pk is not None:
+                        self.deck._paint_keycap(
+                            painter,
+                            pk,
+                            pressed=amount,
+                            font_alpha=self._font_key_alpha,
+                            font_mod=self._font_key_mod,
+                        )
+            else:
+                self._draw_privacy_shield_local(painter)
+
+            self._draw_3d_downward_mouse_local(painter)
             painter.restore()
 
-        # Layer 3: ONE single unbroken Live2D arm per side from real shoulder socket -> over desk -> into buttoned cuff!
-        if expr != 'shy':
-            self._draw_original_paw(painter, self._shoulder_world('left'), self.left_paw)
-            self._draw_original_paw(painter, self._shoulder_world('right'), self.right_paw)
-            # Layer 4: Live2D front overlay (lower chin, side-hair & center white halter bodice) covering shoulder sockets!
-            self._draw_collar_front_overlay(painter, scaled, now)
+            for rp in self.ripples:
+                painter.save()
+                painter.setPen(QPen(QColor(156, 128, 224, int(205 * max(0.0, rp.life))), 1.7))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawEllipse(QPointF(rp.x, rp.y), rp.r, rp.r * 0.56)
+                painter.restore()
 
-        # Layer 4.5: Procedural micro-expression overlays (💢 / 💧 / progressive blush / orbiting dizzy stars)
-        self._draw_expression_overlays(painter, expr, now)
+            # Layer 3: ONE single unbroken Live2D arm per side from real shoulder socket -> over desk -> into buttoned cuff!
+            if expr != 'shy':
+                self._draw_original_paw(painter, self._shoulder_world('left'), self.left_paw)
+                self._draw_original_paw(painter, self._shoulder_world('right'), self.right_paw)
+                # Layer 4: Live2D front overlay (lower chin, side-hair & center white halter bodice) covering shoulder sockets!
+                self._draw_collar_front_overlay(painter, scaled, now)
+            painter.restore()
+
+        if lift_alpha > 0.01:
+            self._draw_lifted_body(painter, scaled, now, lift_alpha)
+
+        # Layer 4.5: Micro-expression overlays (progressive cheek blush + crown-height 3D orbiting dizzy stars)
+        self._draw_expression_overlays(painter, expr, now, sit_alpha=sit_alpha)
 
         # Layer 5: Crisp 3D floating keycap / LMB / RMB bubbles + cel-shaded hearts / Zzz / landing dust
         self._draw_key_bubbles(painter, now)
@@ -1601,15 +1659,15 @@ class TypingCompanionRenderer:
         painter.drawPixmap(dest, pm, QRectF(pm.rect()))
         painter.restore()
 
-    def _draw_expression_overlays(self, painter: QPainter, expr: str, now: float) -> None:
-        """Procedural micro-expression polish: progressive cheek blush, pulsing 💢, bobbing 💧, and 3D orbiting dizzy stars."""
+    def _draw_expression_overlays(self, painter: QPainter, expr: str, now: float, sit_alpha: float = 1.0) -> None:
+        """Micro-expression polish: progressive cheek blush (sitting) and crown-height 3D orbiting dizzy stars."""
         eye = self.eye_logical_pos()
-        lift_y, _, _, _, _ = self._body_transform_params(now)
-        ex, ey = eye.x(), eye.y() + lift_y
+        ex, ey = eye.x(), eye.y()
+        d = min(1.0, max(0.0, self.drag_amount))
 
-        # 1) Progressive soft pink cheek blush while being petted or cheek-rubbed
-        if self.blush_amount > 0.06 and expr in ('happy', 'wink', 'idle', 'starry'):
-            alpha = int(105 * min(1.0, self.blush_amount))
+        # 1) Progressive soft pink cheek blush while being petted or cheek-rubbed (sitting only)
+        if self.blush_amount > 0.06 and sit_alpha > 0.15 and expr in ('happy', 'wink', 'idle', 'starry'):
+            alpha = int(105 * min(1.0, self.blush_amount) * sit_alpha)
             for side in (-1.0, 1.0):
                 cx = ex + side * 24.0
                 cy = ey + 11.5
@@ -1622,51 +1680,19 @@ class TypingCompanionRenderer:
                 painter.drawEllipse(QPointF(cx, cy), 11.5, 6.2)
                 painter.restore()
 
-        # 2) Pulsing anime anger vein (💢) when pouty angry
-        if expr == 'angry':
-            pulse = 1.0 + 0.14 * math.sin(now * 14.0)
-            ax, ay = ex + 36.0, ey - 28.0
-            painter.save()
-            painter.translate(ax, ay)
-            painter.scale(pulse, pulse)
-            pen = QPen(QColor('#e8536a'), 2.1, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
-            painter.setPen(pen)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            for sx, sy in ((-1, -1), (1, -1), (-1, 1), (1, 1)):
-                path = QPainterPath()
-                path.moveTo(sx * 2.2, sy * 6.0)
-                path.quadTo(sx * 2.4, sy * 2.4, sx * 6.0, sy * 2.2)
-                painter.drawPath(path)
-            painter.restore()
-
-        # 3) Bobbing translucent sweat/tear drop (💧) when flustered (and not dizzy)
-        if expr == 'flustered' and self.dizzy_amount < 0.25:
-            drop_y = ey - 16.0 + math.sin(now * 6.2) * 2.2
-            drop_x = ex + 34.0
-            path = QPainterPath()
-            path.moveTo(drop_x, drop_y - 6.5)
-            path.cubicTo(drop_x + 4.8, drop_y - 0.5, drop_x + 4.6, drop_y + 5.5, drop_x, drop_y + 5.5)
-            path.cubicTo(drop_x - 4.6, drop_y + 5.5, drop_x - 4.8, drop_y - 0.5, drop_x, drop_y - 6.5)
-            painter.save()
-            painter.setBrush(QColor(152, 212, 255, 225))
-            painter.setPen(QPen(QColor(LINEART_HEX), 1.35))
-            painter.drawPath(path)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(255, 255, 255, 220))
-            painter.drawEllipse(QPointF(drop_x - 1.3, drop_y + 1.0), 1.2, 2.0)
-            painter.restore()
-
-        # 4) 3D orbiting golden stars above head when shaken dizzy (😵‍💫)
+        # 2) 3D orbiting golden stars cleanly above her horns/crown when shaken dizzy (never overlapping eyes)
         if self.dizzy_amount > 0.08:
-            orbit_cx, orbit_cy = ex, ey - 38.0
-            rx, ry = 36.0, 9.5
+            orbit_cx = ex * (1.0 - d) + (COMPANION_W * 0.5 - self.drag_swing * 2.5) * d
+            orbit_cy = 15.0
+            rx = 44.0 + 2.0 * d
+            ry = 5.8
             stars = []
             for idx in range(3):
                 ang = self.dizzy_phase + idx * (math.pi * 2.0 / 3.0)
                 depth = math.sin(ang)  # -1 back, +1 front
                 sx = orbit_cx + math.cos(ang) * rx
                 sy = orbit_cy + depth * ry
-                stars.append((depth, sx, sy, 4.6 + 1.6 * (depth + 1.0) * 0.5))
+                stars.append((depth, sx, sy, 4.4 + 1.5 * (depth + 1.0) * 0.5))
             stars.sort(key=lambda item: item[0])
             for depth, sx, sy, sz in stars:
                 painter.save()
@@ -2057,9 +2083,9 @@ class TypingCompanionRenderer:
             elif pt.kind == 'heart':
                 self._draw_anime_heart(painter, pt.x, pt.y, size=5.6)
             elif pt.kind == 'dust':
-                r_dust = 5.2 + (1.0 - pt.life) * 4.5
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor(218, 212, 232, int(180 * max(0.0, pt.life))))
+                r_dust = 5.4 + (1.0 - pt.life) * 4.6
+                painter.setPen(QPen(QColor(134, 120, 166, int(130 * max(0.0, pt.life))), 1.0))
+                painter.setBrush(QColor(216, 206, 236, int(210 * max(0.0, pt.life))))
                 painter.drawEllipse(QPointF(pt.x, pt.y), r_dust, r_dust * 0.68)
             else:
                 painter.setPen(QColor('#9c7fe6'))
