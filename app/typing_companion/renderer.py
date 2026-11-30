@@ -189,6 +189,15 @@ class TypingCompanionRenderer:
         self.drag_vel_x = 0.0
         self._drag_raw_vx = 0.0
         self._drag_sample_at = -100.0
+        # KuroCat-inspired screen-edge magnetic wall-peek (left / right outer screen borders)
+        self.peek_spring = Spring(0.0, hz=6.2, damping=0.80)
+        self.peek_hover_spring = Spring(0.0, hz=5.8, damping=0.76)
+        self.peek_edge = 'none'
+        self.peek_preview_edge = 'none'
+        self.peek_visual_edge = 'left'
+        self.peek_amount = 0.0
+        self.peek_hover = 0.0
+        self._peek_hovered = False
         self._shake_x_dir = 0
         self._shake_x_opp = 0.0
         self._shake_x_times: list[float] = []
@@ -303,7 +312,24 @@ class TypingCompanionRenderer:
         self._font_key_mod.setPixelSize(5)
         self._font_key_mod.setWeight(QFont.Weight.DemiBold)
 
+    def _peek_geometry(self) -> tuple[bool, float, float, float]:
+        """Single source of truth for screen-edge peek placement: (is_left, face_cx, face_cy, rot_deg)."""
+        is_left = self.peek_visual_edge == 'left'
+        peek_p = max(0.0, min(1.0, self.peek_amount))
+        extra_pop = max(0.0, min(1.0, self.peek_hover)) * 13.0
+        slide_out = (1.0 - peek_p) * 36.0
+        mid_y = COMPANION_H * 0.50 + 2.0 + math.sin(self.breath_phase) * 0.85
+        if is_left:
+            return True, 18.0 + extra_pop - slide_out, mid_y, 78.0
+        return False, COMPANION_W - (19.0 + extra_pop) + slide_out, mid_y, -76.0
+
+    def is_peeking(self) -> bool:
+        return self.peek_edge != 'none' or self.peek_amount > 0.35
+
     def eye_logical_pos(self) -> QPointF:
+        if self.peek_amount > 0.35:
+            _, cx, cy, _ = self._peek_geometry()
+            return QPointF(cx, cy)
         return QPointF(
             self.CHAR_ORIGIN_X + self.shift_spring.x + self._eye_center_norm[0] * self.CHAR_DRAW_W,
             self.CHAR_ORIGIN_Y + self._clamped_bob() + self._eye_center_norm[1] * self.CHAR_DRAW_H,
@@ -402,7 +428,8 @@ class TypingCompanionRenderer:
             return 'angry'
         if now < self.flustered_until:
             return 'flustered'
-        if self.is_dragging or self.drag_amount > 0.35:
+        peeking_now = self.peek_edge != 'none' or self.peek_preview_edge != 'none' or self.peek_amount > 0.45
+        if (self.is_dragging or self.drag_amount > 0.35) and not peeking_now:
             return 'angry'
         if now < self.starry_until or now < self.celebrate_until:
             return 'starry'
@@ -478,6 +505,14 @@ class TypingCompanionRenderer:
         self.drag_spring = Spring(0.0, hz=7.2, damping=0.86)
         self.drag_swing_spring = Spring(0.0, hz=2.35, damping=0.40)
         self.squash_spring = Spring(0.0, hz=7.5, damping=0.62)
+        self.peek_spring = Spring(0.0, hz=6.2, damping=0.80)
+        self.peek_hover_spring = Spring(0.0, hz=5.8, damping=0.76)
+        self.peek_edge = 'none'
+        self.peek_preview_edge = 'none'
+        self.peek_visual_edge = 'left'
+        self.peek_amount = 0.0
+        self.peek_hover = 0.0
+        self._peek_hovered = False
         self._reset_shake_detector()
         self.dizzy_until = 0.0
         self.dizzy_amount = 0.0
@@ -513,7 +548,39 @@ class TypingCompanionRenderer:
         self._doze_jolt_fired = False
         self._next_idle_act_at = now + random.uniform(8.5, 14.5)
 
-    def set_dragging(self, dragging: bool, now: float) -> None:
+    def set_peek_edge(self, edge: str, now: float) -> None:
+        """Lock or release KuroCat-style screen-edge magnetic wall-peek ('left' | 'right' | 'none')."""
+        nxt = edge if edge in ('left', 'right') else 'none'
+        self.peek_preview_edge = 'none'
+        if nxt != self.peek_edge:
+            self.peek_edge = nxt
+            if nxt != 'none':
+                self.peek_visual_edge = nxt
+                self.angry_until = 0.0
+                self.dizzy_until = 0.0
+                self.flustered_until = 0.0
+                self.bubbles.clear()
+                self._wake_up(now)
+                self._cancel_idle_vignette(now)
+                self.peek_spring.kick(1.4)
+            else:
+                self._peek_hovered = False
+                self.squash_spring.kick(2.2)
+
+    def set_peek_preview(self, edge: str, now: float) -> None:
+        """Live drag preview: preemptively tuck desk and peek sideways while dragged near an outer screen border."""
+        nxt = edge if edge in ('left', 'right') else 'none'
+        if nxt != self.peek_preview_edge:
+            self.peek_preview_edge = nxt
+            if nxt != 'none':
+                self.peek_visual_edge = nxt
+                self._wake_up(now)
+                self.peek_spring.kick(0.9)
+
+    def set_peek_hovered(self, hovered: bool) -> None:
+        self._peek_hovered = bool(hovered)
+
+    def set_dragging(self, dragging: bool, now: float, land_fx: bool = True) -> None:
         """Enter or exit live lifted-drag state with smooth pendulum inertia and landing squash."""
         was_active = self.is_dragging
         self.is_dragging = bool(dragging)
@@ -531,8 +598,9 @@ class TypingCompanionRenderer:
         else:
             self.drag_vel_x = 0.0
             self._drag_raw_vx = 0.0
+            self.peek_preview_edge = 'none'
             self._reset_shake_detector()
-            if was_active and self.drag_amount > 0.20:
+            if was_active and land_fx and self.peek_edge == 'none' and self.drag_amount > 0.20:
                 self._on_drag_land(now)
 
     def update_drag_velocity(self, vx: float, vy: float, now: float) -> None:
@@ -658,22 +726,31 @@ class TypingCompanionRenderer:
         self.sleeping = False
         self.last_input_at = now
 
+    def _fx_anchor(self, side: str = 'either') -> tuple[float, float]:
+        if self.peek_amount > 0.35:
+            is_left, _, cy, _ = self._peek_geometry()
+            fx = random.uniform(108.0, 126.0) if is_left else random.uniform(154.0, 172.0)
+            return fx, cy + random.uniform(-34.0, 26.0)
+        if side == 'left' or (side == 'either' and random.random() < 0.5):
+            return random.uniform(44.0, 56.0), random.uniform(62.0, 78.0)
+        return random.uniform(222.0, 236.0), random.uniform(62.0, 78.0)
+
     def trigger_celebrate(self, now: float, duration: float = 2.6) -> None:
         """Codex completion / milestone -> sparkling starry-eyed excitement!"""
         self.celebrate_until = max(self.celebrate_until, now + duration)
         self.starry_until = max(self.starry_until, now + duration)
         self._wake_up(now)
         self.bob_spring.kick(-15.0)
-        self._spawn_particle('spark', random.uniform(44.0, 56.0), random.uniform(62.0, 76.0))
-        self._spawn_particle('spark', random.uniform(222.0, 236.0), random.uniform(62.0, 76.0))
+        self._spawn_particle('spark', *self._fx_anchor('left'))
+        self._spawn_particle('spark', *self._fx_anchor('right'))
 
     def trigger_happy(self, now: float, duration: float = 2.4) -> None:
         """Big bright laughing smile (Option B)."""
         self.happy_until = max(self.happy_until, now + duration)
         self._wake_up(now)
         self.bob_spring.kick(-12.0)
-        self._spawn_particle('spark', random.uniform(44.0, 58.0), random.uniform(64.0, 78.0))
-        self._spawn_particle('heart', random.uniform(220.0, 234.0), random.uniform(64.0, 78.0))
+        self._spawn_particle('spark', *self._fx_anchor('left'))
+        self._spawn_particle('heart', *self._fx_anchor('right'))
 
     def trigger_wink(self, now: float, duration: float = 1.9) -> None:
         """Playful sweet wink greeting (Option D)."""
@@ -682,7 +759,7 @@ class TypingCompanionRenderer:
         self.happy_until = 0.0
         self._wake_up(now)
         self.bob_spring.kick(-10.0)
-        self._spawn_particle('heart', random.uniform(220.0, 234.0), random.uniform(64.0, 78.0))
+        self._spawn_particle('heart', *self._fx_anchor('right'))
 
     def trigger_angry(self, now: float, duration: float = 2.8) -> None:
         """Cute pouty angry Bailong (💢)."""
@@ -765,8 +842,7 @@ class TypingCompanionRenderer:
             self.flustered_until = 0.0
         self.pet_dir_x = max(-1.0, min(1.0, self.pet_dir_x * 0.82 + (dx / max(4.0, dist)) * 0.35))
         if self.pet_energy > 0.28 and random.random() < 0.12:
-            hx = random.uniform(44.0, 56.0) if random.random() < 0.5 else random.uniform(222.0, 236.0)
-            self._spawn_particle('spark' if random.random() < 0.5 else 'heart', hx, random.uniform(62.0, 78.0))
+            self._spawn_particle('spark' if random.random() < 0.5 else 'heart', *self._fx_anchor())
         return self.pet_energy > 0.22 or prev <= 0.22
 
     def on_cursor_vector(self, dx_px: float, dy_px: float, now: float) -> None:
@@ -844,7 +920,7 @@ class TypingCompanionRenderer:
         if pk.spec.id in TAIL_KEY_IDS:
             self.ripples.append(KeyRipple(cx, cy, r=3.5, life=1.0))
 
-        if self.show_key_bubbles and not synthetic and pk.spec.bubble:
+        if self.show_key_bubbles and not synthetic and self.peek_amount < 0.35 and pk.spec.bubble:
             if len(self.bubbles) >= 9:
                 self.bubbles.pop(0)
             self.bubbles.append(
@@ -927,7 +1003,7 @@ class TypingCompanionRenderer:
             self.left_paw.lift = 0.65
             self.left_paw.last_active_at = now
             self.bob_spring.kick(7.5)
-            if self.show_key_bubbles and not self.privacy_mode:
+            if self.show_key_bubbles and not self.privacy_mode and self.peek_amount < 0.35:
                 mx, my = self._mouse_world_pos()
                 lbl = 'LMB' if button == 'left' else ('RMB' if button == 'right' else 'MMB')
                 col = '#c6b4fa' if button == 'left' else ('#f4a6c2' if button == 'right' else '#dfd7f2')
@@ -965,6 +1041,11 @@ class TypingCompanionRenderer:
 
     def is_animating_fast(self, now: float) -> bool:
         if self.is_dragging or self.drag_amount > 0.02 or abs(self.drag_swing) > 0.04 or abs(self.squash_spring.x) > 0.03:
+            return True
+        peek_goal = 1.0 if self.peek_edge != 'none' else (0.90 if self.peek_preview_edge != 'none' else 0.0)
+        if abs(self.peek_amount - peek_goal) > 0.015 or abs(self.peek_spring.v) > 0.02:
+            return True
+        if (0.01 < self.peek_hover < 0.99) or abs(self.peek_hover_spring.v) > 0.02:
             return True
         if self._expr_blend < 0.99 or self.dizzy_amount > 0.02 or self.cheek_energy > 0.05:
             return True
@@ -1075,6 +1156,8 @@ class TypingCompanionRenderer:
         blocked = (
             self.privacy_mode
             or self.is_dragging
+            or self.peek_edge != 'none'
+            or self.peek_amount > 0.25
             or self.sleeping
             or now < self.angry_until
             or now < self.flustered_until
@@ -1165,6 +1248,12 @@ class TypingCompanionRenderer:
         self.drag_swing = self.drag_swing_spring.step(drag_swing_target, dt)
         self.squash_spring.step(0.0, dt)
 
+        # Screen-edge magnetic wall-peek & hover pop-out springs
+        peek_goal = 1.0 if self.peek_edge != 'none' else (0.90 if self.peek_preview_edge != 'none' else 0.0)
+        self.peek_amount = max(0.0, min(1.06, self.peek_spring.step(peek_goal, dt)))
+        hover_goal = 1.0 if ((self._peek_hovered and self.peek_edge != 'none') or self.peek_preview_edge != 'none') else 0.0
+        self.peek_hover = max(0.0, min(1.0, self.peek_hover_spring.step(hover_goal, dt)))
+
         # Dizzy continuous channel (orbiting golden stars + subtle drunken wobble)
         dizzy_active = not self.privacy_mode and now < self.dizzy_until
         self.dizzy_amount += ((1.0 if dizzy_active else 0.0) - self.dizzy_amount) * (1.0 - math.exp(-(14.0 if dizzy_active else 5.5) * dt))
@@ -1194,6 +1283,8 @@ class TypingCompanionRenderer:
         idle_for = max(0.0, now - self.last_input_at)
         if not self.privacy_mode and (
             self.is_dragging
+            or self.peek_edge != 'none'
+            or self.peek_amount > 0.25
             or now < self.celebrate_until
             or now < self.starry_until
             or now < self.angry_until
@@ -1413,6 +1504,11 @@ class TypingCompanionRenderer:
             return False
         lx = x * (COMPANION_W / widget_w)
         ly = y * (COMPANION_H / widget_h)
+        if self.peek_amount > 0.35:
+            is_left, _, cy, _ = self._peek_geometry()
+            max_reach = 112.0 + self.peek_hover * 14.0
+            in_x = lx <= max_reach if is_left else lx >= (COMPANION_W - max_reach)
+            return in_x and abs(ly - cy) <= 92.0
         dl = self.deck.world_to_local(QPointF(lx, ly))
         if QRectF(-100.0, -3.0, 220.0, 66.0).contains(dl):
             return True
@@ -1429,6 +1525,11 @@ class TypingCompanionRenderer:
             return 'none'
         lx = x * (COMPANION_W / widget_w)
         ly = y * (COMPANION_H / widget_h)
+        if self.peek_amount > 0.35:
+            if not self.hit_test(x, y, widget_w, widget_h):
+                return 'none'
+            _, _, cy, _ = self._peek_geometry()
+            return 'head' if abs(ly - cy) <= 58.0 else 'body'
         eye = self.eye_logical_pos()
         if math.hypot(lx - eye.x(), ly - (eye.y() - 16.0)) <= 48.0:
             return 'head'
@@ -1495,6 +1596,88 @@ class TypingCompanionRenderer:
         painter.drawPixmap(dest, pm, QRectF(pm.rect()))
         painter.restore()
 
+    def _draw_edge_peek(
+        self,
+        painter: QPainter,
+        scaled: dict[str, QPixmap],
+        expr: str,
+        now: float,
+        peek_p: float,
+    ) -> None:
+        """Render KuroCat-style screen-edge wall-peek: sideways peeking head + live gaze + cuffed paws gripping border."""
+        is_left, target_x, mid_y, rot_deg = self._peek_geometry()
+        draw_w = 220.0
+        draw_h = 220.0
+        piv_lx = self._eye_center_norm[0] * draw_w
+        piv_ly = self._eye_center_norm[1] * draw_h
+
+        painter.save()
+        painter.setClipRect(QRectF(0.0, 0.0, COMPANION_W, COMPANION_H))
+        painter.setOpacity(max(0.0, min(1.0, peek_p * 1.45)))
+
+        # Layer A: Peeking Q-version Bailong head & live eye-tracking rotated out from screen edge
+        painter.save()
+        painter.translate(target_x, mid_y)
+        painter.rotate(rot_deg)
+        dest = QRectF(-piv_lx, -piv_ly, draw_w, draw_h)
+        has_live_layers = (
+            not scaled.get('bongo_sclera', QPixmap()).isNull()
+            and not scaled.get('bongo_irises', QPixmap()).isNull()
+            and not scaled.get('bongo_eye_frame', QPixmap()).isNull()
+        )
+        if expr == 'idle' and has_live_layers:
+            pm_sclera = scaled['bongo_sclera']
+            pm_iris = scaled['bongo_irises']
+            pm_frame = scaled['bongo_eye_frame']
+            painter.drawPixmap(dest, pm_sclera, QRectF(pm_sclera.rect()))
+            shift_scale = draw_w / self._body_size
+            # Transform screen-space eye gaze into the rotated head's local coordinate frame
+            rad = math.radians(-rot_deg)
+            gx, gy = self.eye_x_spring.x, self.eye_y_spring.x
+            lgx = gx * math.cos(rad) - gy * math.sin(rad)
+            lgy = gx * math.sin(rad) + gy * math.cos(rad)
+            iris_dest = dest.translated(lgx * shift_scale, lgy * shift_scale)
+            painter.drawPixmap(iris_dest, pm_iris, QRectF(pm_iris.rect()))
+            painter.drawPixmap(dest, pm_frame, QRectF(pm_frame.rect()))
+        else:
+            pm = scaled.get(f'bongo_body_{expr}') or scaled.get('bongo_body_idle')
+            if pm is not None and not pm.isNull():
+                painter.drawPixmap(dest, pm, QRectF(pm.rect()))
+        painter.restore()
+
+        # Layer B: Two original-art cuffed chibi paws gripping flush around the vertical screen border
+        if peek_p > 0.20:
+            sprites = self.ensure_sprites()
+            paw_alpha = max(0.0, min(1.0, (peek_p - 0.20) / 0.35))
+            paw_slide = (1.0 - min(1.0, peek_p)) * 22.0
+            paw_scale = 0.45
+            edge_x = 0.0 if is_left else COMPANION_W
+            dir_sign = 1.0 if is_left else -1.0
+            painter.save()
+            painter.setOpacity(paw_alpha)
+            for idx, (paw_key, y_off, rot_local) in enumerate((
+                ('bongo_paw_l', -64.0, -86.0),
+                ('bongo_paw_r', 66.0, -94.0),
+            )):
+                paw_pm = sprites.get(paw_key)
+                if paw_pm is None or paw_pm.isNull():
+                    continue
+                pw_w = paw_pm.width() * paw_scale
+                pw_h = paw_pm.height() * paw_scale
+                bob = math.sin(self.elapsed * 2.4 + (0.0 if idx == 0 else math.pi)) * 1.0
+                px = edge_x + dir_sign * (13.0 + self.peek_hover * 3.0 - paw_slide)
+                py = mid_y + y_off + bob
+                painter.save()
+                painter.translate(px, py)
+                if not is_left:
+                    painter.scale(-1.0, 1.0)
+                painter.rotate(rot_local)
+                painter.drawPixmap(QRectF(-pw_w * 0.5, -pw_h * 0.46, pw_w, pw_h), paw_pm, QRectF(paw_pm.rect()))
+                painter.restore()
+            painter.restore()
+
+        painter.restore()
+
     def paint(self, painter: QPainter, target_rect: QRectF, dpr: float, now: float) -> None:
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
@@ -1512,6 +1695,7 @@ class TypingCompanionRenderer:
         expr = self.choose_expression(now)
 
         d_clamped = min(1.0, max(0.0, self.drag_amount))
+        peek_p = max(0.0, min(1.0, self.peek_amount))
         has_lifted_art = not scaled.get('bongo_drag_lifted', QPixmap()).isNull()
         if has_lifted_art and d_clamped > 0.01:
             sit_alpha = max(0.0, min(1.0, 1.0 - d_clamped * 1.45))
@@ -1519,6 +1703,9 @@ class TypingCompanionRenderer:
         else:
             sit_alpha = 1.0
             lift_alpha = 0.0
+        if peek_p > 0.01:
+            sit_alpha *= max(0.0, min(1.0, 1.0 - peek_p * 1.65))
+            lift_alpha *= max(0.0, min(1.0, 1.0 - peek_p * 1.85))
 
         if sit_alpha > 0.01:
             painter.save()
@@ -1572,6 +1759,9 @@ class TypingCompanionRenderer:
 
         if lift_alpha > 0.01:
             self._draw_lifted_body(painter, scaled, now, lift_alpha)
+
+        if peek_p > 0.01:
+            self._draw_edge_peek(painter, scaled, expr, now, peek_p)
 
         # Layer 4.5: Micro-expression overlays (progressive cheek blush + crown-height 3D orbiting dizzy stars)
         self._draw_expression_overlays(painter, expr, now, sit_alpha=sit_alpha)

@@ -555,9 +555,31 @@ class DesktopPet(EnhancedPet):
         self.press_feedback=time.monotonic();self.drag_samples.clear();self.drag_samples.append((time.perf_counter(),self.x(),self.y()))
         super().mousePressEvent(event)
         self.schedule_animation()
+    def _outer_screen_edge(self,enter_margin=18,exit_margin=36,current='none'):
+        """Detect outer left/right monitor border (skipping shared seams between adjacent displays)."""
+        screen=QApplication.screenAt(self.frameGeometry().center()) or QApplication.primaryScreen()
+        if screen is None:return 'none',None
+        geo=screen.geometry();avail=screen.availableGeometry()
+        has_left=False;has_right=False
+        for other in QApplication.screens():
+            if other is screen:continue
+            og=other.geometry()
+            v_overlap=min(geo.bottom(),og.bottom())-max(geo.top(),og.top())
+            if v_overlap<=0:continue
+            if og.right()<=geo.left()+12 and og.right()>=geo.left()-48:has_left=True
+            if og.left()>=geo.right()-12 and og.left()<=geo.right()+48:has_right=True
+        left_m=exit_margin if current=='left' else enter_margin
+        right_m=exit_margin if current=='right' else enter_margin
+        x=self.x();w=self.width()
+        if not has_left and x<=avail.left()+left_m:return 'left',avail
+        if not has_right and x+w-1>=avail.right()-right_m:return 'right',avail
+        return 'none',avail
+
     def leaveEvent(self,event):
         self._hover_prev=None
-        if self.is_typing_companion():self.unsetCursor()
+        if self.is_typing_companion():
+            self.unsetCursor()
+            if self.typing_companion is not None:self.typing_companion.set_peek_hovered(False)
         super().leaveEvent(event)
     def mouseMoveEvent(self,event):
         if self.is_typing_companion() and not self._pointer_pressed and not self.dragging and not (event.buttons()&Qt.MouseButton.LeftButton):
@@ -581,10 +603,18 @@ class DesktopPet(EnhancedPet):
                 tc=self.ensure_typing_companion()
                 if not getattr(self,'_tc_dragging',False):
                     self._tc_dragging=True;tc.set_dragging(True)
+                cur_prev=getattr(self,'_tc_peek_preview','none')
+                edge,_=self._outer_screen_edge(enter_margin=18,exit_margin=36,current=cur_prev)
+                if edge!='none':
+                    self._tc_peek_preview=edge;tc.set_peek_preview(edge)
+                else:
+                    if cur_prev!='none':self._tc_peek_preview='none';tc.set_peek_preview('none')
+                    if tc.get_peek_edge()!='none':tc.set_peek_edge('none')
     def mouseReleaseEvent(self,event):
         if event.button()!=Qt.MouseButton.LeftButton:return
         if getattr(self,'_suppress_click',False) or getattr(self,'_gesture_hidden',False):
             self._suppress_click=False;self._pointer_pressed=False;self.dragging=False
+            self._tc_peek_preview='none'
             if getattr(self,'_tc_dragging',False):
                 self._tc_dragging=False
                 if self.typing_companion is not None:self.typing_companion.set_dragging(False)
@@ -597,12 +627,23 @@ class DesktopPet(EnhancedPet):
             self.remember_wander_home()
             if self.is_typing_companion():
                 tc=self.ensure_typing_companion()
-                if getattr(self,'_tc_dragging',False):
-                    self._tc_dragging=False;tc.set_dragging(False)
-                samples=[s for s in self.drag_samples if time.perf_counter()-s[0]<.18]
-                if len(samples)>1 and not tc.is_dizzy():
-                    a,b=samples[0],samples[-1];dt=max(.01,b[0]-a[0])
-                    if math.hypot(b[1]-a[1],b[2]-a[2])/dt>220:tc.on_drag_shake()
+                self._tc_peek_preview='none'
+                edge,avail=self._outer_screen_edge(enter_margin=24,exit_margin=24,current=tc.get_peek_edge())
+                if edge in ('left','right') and avail is not None:
+                    snap_x=avail.left() if edge=='left' else (avail.right()-self.width()+1)
+                    snap_y=max(avail.top(),min(self.y(),avail.bottom()-self.height()+1))
+                    self.move(snap_x,snap_y)
+                    tc.set_peek_edge(edge)
+                    if getattr(self,'_tc_dragging',False):
+                        self._tc_dragging=False;tc.set_dragging(False,land_fx=False)
+                else:
+                    tc.set_peek_edge('none')
+                    if getattr(self,'_tc_dragging',False):
+                        self._tc_dragging=False;tc.set_dragging(False)
+                    samples=[s for s in self.drag_samples if time.perf_counter()-s[0]<.18]
+                    if len(samples)>1 and not tc.is_dizzy():
+                        a,b=samples[0],samples[-1];dt=max(.01,b[0]-a[0])
+                        if math.hypot(b[1]-a[1],b[2]-a[2])/dt>220:tc.on_drag_shake()
                 self.bubble.redraw();self.position_bubble();self.save_settings();return
             samples=[s for s in self.drag_samples if time.perf_counter()-s[0]<.15]
             vx=vy=0
@@ -624,7 +665,10 @@ class DesktopPet(EnhancedPet):
         self._pointer_pressed=False;self._pointer_epoch+=1;self.dragging=False
         if getattr(self,'_tc_dragging',False):
             self._tc_dragging=False
-            if self.typing_companion is not None:self.typing_companion.set_dragging(False)
+            self._tc_peek_preview='none'
+            if self.typing_companion is not None:
+                self.typing_companion.set_peek_preview('none')
+                self.typing_companion.set_dragging(False)
         self.drag_samples.clear();self.last_click=None;self.click_timer.stop()
         if self.mode=='drag':self.gate.state='idle';self.idle()
         if was_dragging:self.remember_wander_home();self.save_settings()
@@ -719,6 +763,7 @@ class DesktopPet(EnhancedPet):
         self.bubble.bubble_mode=self.settings['bubble_mode']
         if 'bubble_mode' in values:self.bubble._minimal_normal_open=False
         self.bubble.capsule_action=self.settings['capsule_action']
+        self.bubble.set_provider(self.linkage_provider())
         if 'bubble_mode' in values and self.bubble._editor_origin is not None:
             self.bubble._editor_origin.update(bubble_mode=self.settings['bubble_mode'],expanded=False,
                                                auto_compact=False,minimal_normal_open=False)
@@ -1107,11 +1152,11 @@ class DesktopPet(EnhancedPet):
     def open_chat_service(self):
         self.open_chat();self.chat_window.provider()
     def open_shortcut(self):
-        from quick_actions import action_info,website_url
+        from quick_actions import action_info,shortcut_web_url
         action=action_info(self.settings.get('capsule_action'))[0]
         if action in ('chatgpt','website'):
             try:
-                url='https://chatgpt.com/' if action=='chatgpt' else website_url(self.settings.get('capsule_website'))
+                url=shortcut_web_url(action,self.linkage_provider(),self.settings.get('capsule_website'))
                 if not QDesktopServices.openUrl(QUrl(url)):raise OSError('未能打开默认浏览器，请检查系统的浏览器设置。')
             except (ValueError,OSError) as error:self.say(str(error),6000)
         elif action=='codex':self.open_assistant()

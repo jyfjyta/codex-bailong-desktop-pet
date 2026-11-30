@@ -161,6 +161,8 @@ class TypingCompanionController(QObject):
             return False
         w, h = float(self.pet.width()), float(self.pet.height())
         zone = self.renderer.hover_zone(pos.x(), pos.y(), w, h)
+        if self.renderer.is_peeking():
+            self.set_peek_hovered(zone != 'none')
         if zone in ('head', 'cheek') and prev_pos is not None:
             now = time.perf_counter()
             dx, dy = pos.x() - prev_pos.x(), pos.y() - prev_pos.y()
@@ -182,14 +184,42 @@ class TypingCompanionController(QObject):
         self._ensure_fast_clock()
         self.pet.update()
 
-    def set_dragging(self, active: bool) -> None:
+    def set_dragging(self, active: bool, land_fx: bool = True) -> None:
         if not self.active or self._paused:
             return
         now = time.perf_counter()
         self._drag_last_win_pos = (int(self.pet.x()), int(self.pet.y())) if active else None
-        self.renderer.set_dragging(active, now)
+        self.renderer.set_dragging(active, now, land_fx=land_fx)
         self._ensure_fast_clock()
         self.pet.update()
+
+    def set_peek_edge(self, edge: str) -> None:
+        if not self.active or self._paused:
+            return
+        self.renderer.set_peek_edge(edge, time.perf_counter())
+        self._ensure_fast_clock()
+        self.pet.update()
+
+    def set_peek_preview(self, edge: str) -> None:
+        if not self.active or self._paused:
+            return
+        prev = self.renderer.peek_preview_edge
+        self.renderer.set_peek_preview(edge, time.perf_counter())
+        if self.renderer.peek_preview_edge != prev:
+            self._ensure_fast_clock()
+            self.pet.update()
+
+    def get_peek_edge(self) -> str:
+        return self.renderer.peek_edge
+
+    def set_peek_hovered(self, hovered: bool) -> None:
+        if not self.active or self._paused:
+            return
+        want = bool(hovered)
+        if self.renderer._peek_hovered != want:
+            self.renderer.set_peek_hovered(want)
+            self._ensure_fast_clock()
+            self.pet.update()
 
     def update_drag_velocity(self, vx: float, vy: float = 0.0) -> None:
         if not self.active or self._paused:

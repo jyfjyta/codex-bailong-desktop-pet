@@ -221,12 +221,44 @@ class TypingCompanionTests(unittest.TestCase):
         r.step(129.2, 0.016)
         self.assertTrue(r._doze_jolt_fired)
 
-        # Paint smoke test across angry, flustered, dizzy, and drag states
+        # Paint smoke test across angry, flustered, dizzy, drag, and screen-edge wall-peek states
         img = QImage(COMPANION_W * 2, COMPANION_H * 2, QImage.Format.Format_ARGB32)
         p = QPainter(img)
         r.trigger_dizzy(130.0, 2.0)
         r.step(130.1, 0.016)
         r.paint(p, QRectF(0, 0, COMPANION_W * 2, COMPANION_H * 2), 2.0, 130.1)
+
+        # Screen-edge wall-peek (KuroCat-style): preview -> lock left -> hover pop-out -> lock right -> release
+        r.reset_transient(140.0)
+        r.next_blink_at = 999.0
+        r.set_dragging(True, 140.05)
+        r.set_peek_preview('left', 140.10)
+        for i in range(25):
+            r.step(140.10 + (i + 1) * 0.016, 0.016)
+        self.assertGreater(r.peek_amount, 0.75)
+        self.assertEqual(r.choose_expression(140.55), 'idle')
+        r.set_peek_edge('left', 140.55)
+        r.set_dragging(False, 140.55, land_fx=False)
+        r.set_peek_hovered(True)
+        for i in range(25):
+            r.step(140.55 + (i + 1) * 0.016, 0.016)
+        self.assertTrue(r.is_peeking())
+        self.assertGreater(r.peek_hover, 0.70)
+        self.assertTrue(r.hit_test(40.0, 118.0, COMPANION_W, COMPANION_H))
+        self.assertFalse(r.hit_test(230.0, 118.0, COMPANION_W, COMPANION_H))
+        r.paint(p, QRectF(0, 0, COMPANION_W * 2, COMPANION_H * 2), 2.0, 141.0)
+
+        r.set_peek_edge('right', 141.10)
+        for i in range(25):
+            r.step(141.10 + (i + 1) * 0.016, 0.016)
+        self.assertTrue(r.hit_test(240.0, 118.0, COMPANION_W, COMPANION_H))
+        self.assertFalse(r.hit_test(40.0, 118.0, COMPANION_W, COMPANION_H))
+        r.paint(p, QRectF(0, 0, COMPANION_W * 2, COMPANION_H * 2), 2.0, 141.55)
+
+        r.set_peek_edge('none', 141.60)
+        for i in range(40):
+            r.step(141.60 + (i + 1) * 0.016, 0.016)
+        self.assertFalse(r.is_peeking())
         p.end()
 
         preview_out = os.environ.get('TC_PREVIEW_OUT')

@@ -6,9 +6,23 @@ ACTIONS=(('chatgpt','GPT 网页','web'),('codex','打开 Codex','code'),
          ('refresh','刷新全部数据','refresh'),('settings','设置','settings'),
          ('website','自定义网页','web'))
 DEFAULT_ACTION='chatgpt'
+CHATGPT_WEB_URL='https://chatgpt.com/'
+GEMINI_WEB_URL='https://gemini.google.com/app?pli=1'
 
 def action_info(value):
     return next((item for item in ACTIONS if item[0]==value),ACTIONS[0])
+
+def shortcut_info(value,provider='codex'):
+    key,title,icon=action_info(value)
+    if provider=='antigravity':
+        if key=='chatgpt':return (key,'Gemini 网页',icon)
+        if key=='codex':return (key,'打开 Antigravity',icon)
+    return (key,title,icon)
+
+def shortcut_web_url(action,provider='codex',custom_website=''):
+    if action=='chatgpt':
+        return GEMINI_WEB_URL if provider=='antigravity' else CHATGPT_WEB_URL
+    return website_url(custom_website)
 
 def website_url(value):
     value=str(value or '').strip()

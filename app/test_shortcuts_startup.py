@@ -45,6 +45,25 @@ class ShortcutTests(unittest.TestCase):
         self.assertEqual(opened.call_args.args[0].toString(),'https://chatgpt.com/')
         self.assertTrue(b.is_island());self.assertEqual(b.size(),size)
         self.assertEqual(b.shortcut_button.accessibleName(),'GPT 网页')
+    def test_antigravity_provider_routes_web_shortcut_to_gemini(self):
+        b=self.pet.bubble
+        self.pet.apply_settings(dict(linkage_provider='antigravity',capsule_action='chatgpt'),save=False);settle(self.pet)
+        self.assertEqual(b.shortcut_button.accessibleName(),'Gemini 网页')
+        self.assertEqual(b.shortcut_button.toolTip(),'Gemini 网页')
+        with patch('desktop.QDesktopServices.openUrl',return_value=True) as opened:
+            b.shortcut_button.click()
+        self.assertEqual(opened.call_args.args[0].toString(),'https://gemini.google.com/app?pli=1')
+        # Custom website URL remains respected even in Antigravity/Gemini mode
+        self.pet.apply_settings(dict(capsule_action='website',capsule_website='https://example.org/custom'),save=False);settle(self.pet)
+        with patch('desktop.QDesktopServices.openUrl',return_value=True) as opened:
+            b.shortcut_button.click()
+        self.assertEqual(opened.call_args.args[0].toString(),'https://example.org/custom')
+        # Switching back to Codex restores GPT web target
+        self.pet.apply_settings(dict(linkage_provider='codex',capsule_action='chatgpt'),save=False);settle(self.pet)
+        self.assertEqual(b.shortcut_button.accessibleName(),'GPT 网页')
+        with patch('desktop.QDesktopServices.openUrl',return_value=True) as opened:
+            b.shortcut_button.click()
+        self.assertEqual(opened.call_args.args[0].toString(),'https://chatgpt.com/')
     def test_local_actions_dispatch_once_to_existing_entry_points(self):
         for key,method in [('codex','open_assistant'),('chat','open_chat'),('settings','open_settings'),('report','open_report')]:
             with self.subTest(key=key),patch.object(self.pet,method) as called:

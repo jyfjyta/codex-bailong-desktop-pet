@@ -511,6 +511,10 @@ class CompactBubble(Bubble):
         self._sync_provider_widgets()
     def _sync_provider_widgets(self):
         name=self.provider_name()
+        if self.shortcut_button is not None:
+            from quick_actions import shortcut_info
+            _,title,_=shortcut_info(self.capsule_action,getattr(self,'provider','codex'))
+            self.shortcut_button.setToolTip(title);self.shortcut_button.setAccessibleName(title)
         btn=getattr(self,'_editor_provider_button',None)
         if btn is not None:
             btn.setText(name);btn.setToolTip('打开 '+name);btn.setAccessibleName('打开 '+name)
@@ -849,8 +853,8 @@ class CompactBubble(Bubble):
         self.content.setFixedWidth(WIDTH if self.show_quota else WIDTH-45)
         cluster=QWidget();cluster.setFixedHeight(40);row=QHBoxLayout(cluster);row.setContentsMargins(0,0,0,0);row.setSpacing(5)
         circle_style='QToolButton{border:0;border-radius:20px;background:#fcfafc;}QToolButton:hover{background:#eee8f3;}QToolButton:pressed{background:#e4dbea;}'
-        from quick_actions import action_info
-        key,title,icon=action_info(self.capsule_action)
+        from quick_actions import shortcut_info
+        key,title,icon=shortcut_info(self.capsule_action,getattr(self,'provider','codex'))
         shortcut=action_button(icon,title,keyboard=True);shortcut.setObjectName('island_shortcut');shortcut.setFixedSize(40,40);shortcut.setIconSize(QSize(18,18))
         shortcut.setStyleSheet(circle_style+'QToolButton:focus{border:0;background:#eee8f3;}')
         shortcut.clicked.connect(self.shortcutRequested.emit);row.addWidget(shortcut);self.shortcut_button=shortcut
