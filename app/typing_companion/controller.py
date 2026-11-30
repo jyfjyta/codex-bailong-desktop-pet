@@ -20,7 +20,15 @@ CODING_AUTO_VKS: tuple[int, ...] = (
 )
 
 ACTIVE_INTERVAL_MS = 16
-IDLE_INTERVAL_MS = 120
+AMBIENT_INTERVAL_MS = 42
+IDLE_INTERVAL_MS = 66
+SLEEP_INTERVAL_MS = 100
+_PACING_INTERVALS = {
+    'action': ACTIVE_INTERVAL_MS,
+    'ambient': AMBIENT_INTERVAL_MS,
+    'idle': IDLE_INTERVAL_MS,
+    'sleep': SLEEP_INTERVAL_MS,
+}
 
 
 class TypingCompanionController(QObject):
@@ -151,13 +159,19 @@ class TypingCompanionController(QObject):
         if not self.active or self._paused:
             return False
         w, h = float(self.pet.width()), float(self.pet.height())
-        over_head = self.renderer.is_head_point(pos.x(), pos.y(), w, h)
-        if over_head and prev_pos is not None:
+        zone = self.renderer.hover_zone(pos.x(), pos.y(), w, h)
+        if zone in ('head', 'cheek') and prev_pos is not None:
             now = time.perf_counter()
-            if self.renderer.on_head_stroke(pos.x() - prev_pos.x(), pos.y() - prev_pos.y(), now):
+            dx, dy = pos.x() - prev_pos.x(), pos.y() - prev_pos.y()
+            changed = (
+                self.renderer.on_head_stroke(dx, dy, now)
+                if zone == 'head'
+                else self.renderer.on_cheek_stroke(dx, dy, now)
+            )
+            if changed:
                 self._ensure_fast_clock()
                 self.pet.update()
-        return over_head
+        return zone in ('head', 'cheek')
 
     def on_single_click(self) -> None:
         if not self.active or self._paused:
@@ -166,6 +180,25 @@ class TypingCompanionController(QObject):
         self.renderer.on_pet_click(now)
         self._ensure_fast_clock()
         self.pet.update()
+
+    def set_dragging(self, active: bool) -> None:
+        if not self.active or self._paused:
+            return
+        now = time.perf_counter()
+        self.renderer.set_dragging(active, now)
+        self._ensure_fast_clock()
+        self.pet.update()
+
+    def update_drag_velocity(self, vx: float, vy: float = 0.0) -> None:
+        if not self.active or self._paused:
+            return
+        now = time.perf_counter()
+        self.renderer.update_drag_velocity(vx, vy, now)
+        self._ensure_fast_clock()
+        self.pet.update()
+
+    def is_dizzy(self) -> bool:
+        return self.renderer.is_dizzy(time.perf_counter())
 
     def on_drag_shake(self) -> None:
         if not self.active or self._paused:
@@ -387,7 +420,8 @@ class TypingCompanionController(QObject):
         self.renderer.step(now, dt)
         self.pet.update()
 
-        target_ms = ACTIVE_INTERVAL_MS if self.renderer.is_animating_fast(now) else IDLE_INTERVAL_MS
+        tier = self.renderer.render_pacing_tier(now)
+        target_ms = _PACING_INTERVALS.get(tier, IDLE_INTERVAL_MS)
         if self.timer.interval() != target_ms:
             self.timer.setInterval(target_ms)
 

@@ -572,11 +572,25 @@ class DesktopPet(EnhancedPet):
         if event.buttons()&Qt.MouseButton.LeftButton and not self.dragging and hasattr(self,'press_pos'):
             if (event.globalPosition().toPoint()-self.press_pos).manhattanLength()>8:self.gate.state='idle'
         super().mouseMoveEvent(event)
-        if self.dragging:self.gate.state='drag';self.drag_samples.append((time.perf_counter(),self.x(),self.y()))
+        if self.dragging:
+            self.gate.state='drag'
+            now_s=time.perf_counter();cx,cy=self.x(),self.y()
+            prev=self.drag_samples[-1] if self.drag_samples else None
+            self.drag_samples.append((now_s,cx,cy))
+            if self.is_typing_companion():
+                tc=self.ensure_typing_companion()
+                if not getattr(self,'_tc_dragging',False):
+                    self._tc_dragging=True;tc.set_dragging(True)
+                if prev is not None:
+                    dt_s=max(0.008,now_s-prev[0])
+                    tc.update_drag_velocity((cx-prev[1])/dt_s/600.0,(cy-prev[2])/dt_s/600.0)
     def mouseReleaseEvent(self,event):
         if event.button()!=Qt.MouseButton.LeftButton:return
         if getattr(self,'_suppress_click',False) or getattr(self,'_gesture_hidden',False):
             self._suppress_click=False;self._pointer_pressed=False;self.dragging=False
+            if getattr(self,'_tc_dragging',False):
+                self._tc_dragging=False
+                if self.typing_companion is not None:self.typing_companion.set_dragging(False)
             self.click_timer.stop();self.last_click=None;return
         had_press=self._pointer_pressed or self.dragging
         self._pointer_pressed=False;self._pointer_epoch+=1
@@ -585,10 +599,13 @@ class DesktopPet(EnhancedPet):
             self.dragging=False;self.last_click=None;self.click_timer.stop();self.gate.state='idle'
             self.remember_wander_home()
             if self.is_typing_companion():
+                tc=self.ensure_typing_companion()
+                if getattr(self,'_tc_dragging',False):
+                    self._tc_dragging=False;tc.set_dragging(False)
                 samples=[s for s in self.drag_samples if time.perf_counter()-s[0]<.18]
-                if len(samples)>1:
+                if len(samples)>1 and not tc.is_dizzy():
                     a,b=samples[0],samples[-1];dt=max(.01,b[0]-a[0])
-                    if math.hypot(b[1]-a[1],b[2]-a[2])/dt>180:self.ensure_typing_companion().on_drag_shake()
+                    if math.hypot(b[1]-a[1],b[2]-a[2])/dt>220:tc.on_drag_shake()
                 self.bubble.redraw();self.position_bubble();self.save_settings();return
             samples=[s for s in self.drag_samples if time.perf_counter()-s[0]<.15]
             vx=vy=0
@@ -608,6 +625,9 @@ class DesktopPet(EnhancedPet):
         if not (self._pointer_pressed or self.dragging):return
         was_dragging=self.dragging
         self._pointer_pressed=False;self._pointer_epoch+=1;self.dragging=False
+        if getattr(self,'_tc_dragging',False):
+            self._tc_dragging=False
+            if self.typing_companion is not None:self.typing_companion.set_dragging(False)
         self.drag_samples.clear();self.last_click=None;self.click_timer.stop()
         if self.mode=='drag':self.gate.state='idle';self.idle()
         if was_dragging:self.remember_wander_home();self.save_settings()

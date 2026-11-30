@@ -162,6 +162,65 @@ class TypingCompanionTests(unittest.TestCase):
         self.assertEqual(len(r.pressed_keys), 0)
         self.assertEqual(len(r.bubbles), 0)
 
+        # 5) P0+P1 KuroCat-inspired drag lift, dangling paws, dual-axis shake -> dizzy, landing dust, cross-fade & idle vignettes
+        r.set_privacy_mode(False, 70.0)
+        r.reset_transient(70.0)
+        r.next_blink_at = 999.0
+        r.set_dragging(True, 70.05)
+        for i in range(15):
+            t_d = 70.05 + (i + 1) * 0.016
+            r.update_drag_velocity(1.8 if i % 4 < 2 else -1.8, 0.0, t_d)
+            r.step(t_d, 0.016)
+        self.assertGreater(r.drag_amount, 0.4)
+        self.assertEqual(r.left_paw.mode, 'dangle')
+        self.assertEqual(r.right_paw.mode, 'dangle')
+
+        # 3 rapid X-axis reversals trigger dizzy with orbiting stars!
+        t_sh = 70.5
+        for vel in (1.6, -1.6, 1.6, -1.6):
+            t_sh += 0.14
+            r.update_drag_velocity(vel, 0.0, t_sh)
+            r.step(t_sh, 0.016)
+        self.assertTrue(r.is_dizzy(t_sh + 0.05))
+        self.assertGreater(r.dizzy_amount, 0.05)
+
+        # Release drag -> landing squash + 2 dust particles
+        r.set_dragging(False, t_sh + 0.1)
+        self.assertTrue(any(pt.kind == 'dust' for pt in r.particles))
+
+        # Cheek stroke -> wink + progressive blush; fast pointer -> curious; idle 28s -> doze_nod vignette
+        r.reset_transient(80.0)
+        r.next_blink_at = 999.0
+        r.on_cheek_stroke(28.0, 0.0, 80.05)
+        r.step(80.10, 0.05)
+        self.assertEqual(r.choose_expression(80.10), 'wink')
+        self.assertGreater(r.blush_amount, 0.05)
+
+        r.reset_transient(90.0)
+        r.next_blink_at = 999.0
+        for i, nx in enumerate((0.1, 0.45, 0.85, 0.25)):
+            r.on_mouse_move(nx, 0.5, 91.0 + i * 0.04)
+        r.step(91.2, 0.05)
+        self.assertGreater(r.curious_amount, 0.1)
+
+        # Doze nod vignette triggers around 26-38s idle, then 4-tier pacing drops to sleep at >100s
+        r.reset_transient(100.0)
+        r.next_blink_at = 999.0
+        r.step(127.0, 0.016)
+        self.assertIsNotNone(r._idle_act)
+        self.assertEqual(r._idle_act['kind'], 'doze_nod')
+        self.assertEqual(r.choose_expression(127.5), 'sleepy')
+        r.step(129.2, 0.016)
+        self.assertTrue(r._doze_jolt_fired)
+
+        # Paint smoke test across angry, flustered, dizzy, and drag states
+        img = QImage(COMPANION_W * 2, COMPANION_H * 2, QImage.Format.Format_ARGB32)
+        p = QPainter(img)
+        r.trigger_dizzy(130.0, 2.0)
+        r.step(130.1, 0.016)
+        r.paint(p, QRectF(0, 0, COMPANION_W * 2, COMPANION_H * 2), 2.0, 130.1)
+        p.end()
+
         preview_out = os.environ.get('TC_PREVIEW_OUT')
         if preview_out:
             self._save_showcase(Path(preview_out))

@@ -174,6 +174,48 @@ class TypingCompanionRenderer:
         self.bob_spring = Spring(0.0, hz=4.6, damping=0.84)
         self.pet_lean_spring = Spring(0.0, hz=4.8, damping=0.88)
 
+        # KuroCat-inspired drag lift, pendulum swing & landing squash springs
+        self.drag_spring = Spring(0.0, hz=6.2, damping=0.78)
+        self.drag_swing_spring = Spring(0.0, hz=3.6, damping=0.52)
+        self.squash_spring = Spring(0.0, hz=7.5, damping=0.58)
+        self.is_dragging = False
+        self.drag_amount = 0.0
+        self.drag_swing = 0.0
+        self.drag_vel_x = 0.0
+        self._shake_x_dir = 0
+        self._shake_x_opp = 0.0
+        self._shake_x_times: list[float] = []
+        self._shake_y_dir = 0
+        self._shake_y_opp = 0.0
+        self._shake_y_times: list[float] = []
+        self._shake_last_at = -100.0
+
+        # Dizzy & curious continuous channels + expression cross-fade state
+        self.dizzy_until = 0.0
+        self.dizzy_amount = 0.0
+        self.dizzy_phase = 0.0
+        self.curious_until = 0.0
+        self.curious_amount = 0.0
+        self._pointer_samples: list[tuple[float, float]] = []
+        self._last_ptr_norm: tuple[float, float] | None = None
+        self.blush_amount = 0.0
+        self.cheek_energy = 0.0
+        self._curr_expr = 'idle'
+        self._prev_expr = 'idle'
+        self._expr_blend = 1.0
+        self._expr_changed_at = 0.0
+        self._double_blink_at = 0.0
+
+        # Phase-integrated breathing & idle vignette director
+        self.elapsed = 0.0
+        self.breath_phase = 0.0
+        self.sleep_amount = 0.0
+        self._idle_act: dict | None = None
+        self._next_idle_act_at = 11.0
+        self._doze_done_this_idle = False
+        self._doze_jolt_fired = False
+        self._last_step_now = 0.0
+
         # KuroCat-style fast liquid Live2D eye gaze tracking REAL global desktop mouse cursor!
         self.eye_x_spring = Spring(0.0, hz=8.8, damping=0.94)
         self.eye_y_spring = Spring(0.0, hz=8.8, damping=0.94)
@@ -346,20 +388,31 @@ class TypingCompanionRenderer:
             return 'shy'
         if self.manual_expr and now < self.manual_expr_until:
             return self.manual_expr
+        if now < self.dizzy_until or self.dizzy_amount > 0.25:
+            return 'flustered'
         if now < self.angry_until:
             return 'angry'
         if now < self.flustered_until:
+            return 'flustered'
+        if self.is_dragging or self.drag_amount > 0.35:
             return 'flustered'
         if now < self.starry_until or now < self.celebrate_until:
             return 'starry'
         if self.pet_energy > 0.22 or now < self.happy_until:
             return 'happy'
-        if now < self.wink_until:
+        if self.cheek_energy > 0.22 or now < self.wink_until:
             return 'wink'
         if now < self.smug_until:
             return 'smug'
         if self.sleeping or now < self.blink_until:
             return 'blink'
+        if self._idle_act is not None and self._idle_act.get('kind') == 'slow_blink':
+            t0 = self._idle_act['t0']
+            dur = self._idle_act['dur']
+            if 0.12 <= (now - t0) / max(0.01, dur) <= 0.88:
+                return 'blink'
+        if self._idle_act is not None and self._idle_act.get('kind') == 'doze_nod' and not self._doze_jolt_fired:
+            return 'sleepy'
         if self.drowsy:
             return 'sleepy'
         return 'idle'
@@ -407,6 +460,164 @@ class TypingCompanionRenderer:
         self.mood_tier = 0
         self.mood_changed_at = now
         self.next_blink_at = now + random.uniform(4.2, 6.8)
+        self._double_blink_at = 0.0
+        self.is_dragging = False
+        self.drag_amount = 0.0
+        self.drag_swing = 0.0
+        self.drag_vel_x = 0.0
+        self.drag_spring = Spring(0.0, hz=6.2, damping=0.78)
+        self.drag_swing_spring = Spring(0.0, hz=3.6, damping=0.52)
+        self.squash_spring = Spring(0.0, hz=7.5, damping=0.58)
+        self._reset_shake_detector()
+        self.dizzy_until = 0.0
+        self.dizzy_amount = 0.0
+        self.curious_until = 0.0
+        self.curious_amount = 0.0
+        self._pointer_samples.clear()
+        self._last_ptr_norm = None
+        self.blush_amount = 0.0
+        self.cheek_energy = 0.0
+        self._curr_expr = 'idle'
+        self._prev_expr = 'idle'
+        self._expr_blend = 1.0
+        self._expr_changed_at = now
+        self.sleep_amount = 0.0
+        self._idle_act = None
+        self._next_idle_act_at = now + random.uniform(8.5, 13.5)
+        self._doze_done_this_idle = False
+        self._doze_jolt_fired = False
+        self._last_step_now = now
+
+    def _reset_shake_detector(self) -> None:
+        self._shake_x_dir = 0
+        self._shake_x_opp = 0.0
+        self._shake_x_times.clear()
+        self._shake_y_dir = 0
+        self._shake_y_opp = 0.0
+        self._shake_y_times.clear()
+        self._shake_last_at = -100.0
+
+    def _cancel_idle_vignette(self, now: float) -> None:
+        self._idle_act = None
+        self._doze_done_this_idle = False
+        self._doze_jolt_fired = False
+        self._next_idle_act_at = now + random.uniform(8.5, 14.5)
+
+    def set_dragging(self, dragging: bool, now: float) -> None:
+        """Enter or exit live lifted-drag state with pendulum inertia and landing squash."""
+        was_active = self.is_dragging
+        self.is_dragging = bool(dragging)
+        if self.is_dragging:
+            self._wake_up(now)
+            self._cancel_idle_vignette(now)
+            self.drag_vel_x = 0.0
+            if not was_active:
+                self._reset_shake_detector()
+                self.drag_spring.kick(2.4)
+                self.drag_swing_spring.kick(random.choice((-1.6, 1.6)))
+                self.squash_spring.kick(-2.2)
+        else:
+            self.drag_vel_x = 0.0
+            self._reset_shake_detector()
+            if was_active and self.drag_amount > 0.20:
+                self._on_drag_land(now)
+
+    def update_drag_velocity(self, vx: float, vy: float, now: float) -> None:
+        if not self.is_dragging:
+            return
+        cx = max(-2.8, min(2.8, float(vx)))
+        cy = max(-2.8, min(2.8, float(vy)))
+        self.drag_vel_x = self.drag_vel_x * 0.42 + cx * 0.58
+        self.drag_swing_spring.kick(-cx * 2.0)
+        if not self.privacy_mode:
+            self._record_drag_shake(cx, cy, now)
+
+    def _record_drag_shake(self, vx: float, vy: float, now: float) -> None:
+        """Dual-axis reversal detector (modeled on KuroCat recordScruffShake): 3 rapid reversals -> dizzy!"""
+        if now - self._shake_last_at > 0.70:
+            self._shake_x_dir = 0
+            self._shake_x_opp = 0.0
+            self._shake_y_dir = 0
+            self._shake_y_opp = 0.0
+        self._shake_last_at = now
+
+        def _check_axis(vel: float, cur_dir: int, opp: float, times: list[float]) -> tuple[int, float, list[float], bool]:
+            mag = abs(vel)
+            if mag < 0.08:
+                return cur_dir, opp, times, False
+            sign = 1 if vel > 0 else -1
+            if cur_dir == 0:
+                nxt = opp + mag
+                if nxt >= 0.75:
+                    return sign, 0.0, times, False
+                return 0, nxt, times, False
+            if sign == cur_dir:
+                return cur_dir, max(0.0, opp - mag * 0.5), times, False
+            nxt = opp + mag
+            if nxt >= 1.10:
+                last_ts = times[-1] if times else -100.0
+                recent = [t for t in times if now - t <= 2.3]
+                if now - last_ts >= 0.09:
+                    recent.append(now)
+                triggered = len(recent) >= 3
+                return sign, 0.0, (recent[-2:] if triggered else recent), triggered
+            return cur_dir, nxt, times, False
+
+        self._shake_x_dir, self._shake_x_opp, self._shake_x_times, trig_x = _check_axis(
+            vx, self._shake_x_dir, self._shake_x_opp, self._shake_x_times
+        )
+        self._shake_y_dir, self._shake_y_opp, self._shake_y_times, trig_y = _check_axis(
+            vy, self._shake_y_dir, self._shake_y_opp, self._shake_y_times
+        )
+        if trig_x or trig_y:
+            self.trigger_dizzy(now, 3.4)
+
+    def _on_drag_land(self, now: float) -> None:
+        if now < self.dizzy_until:
+            self.dizzy_until = max(self.dizzy_until, now + 2.4)
+        self.squash_spring.kick(4.4)
+        self.bob_spring.kick(9.0)
+        for side in (-1.0, 1.0):
+            if len(self.particles) < 12:
+                self.particles.append(
+                    FxParticle(
+                        kind='dust',
+                        x=140.0 + side * 52.0,
+                        y=142.0,
+                        vx=side * 28.0,
+                        vy=-10.0 - random.uniform(0.0, 6.0),
+                        life=1.0,
+                    )
+                )
+
+    def trigger_dizzy(self, now: float, duration: float = 3.4) -> None:
+        """Spinning golden stars + drunken wobble after rapid back-and-forth shaking."""
+        self.dizzy_until = max(self.dizzy_until, now + duration)
+        self.angry_until = 0.0
+        self._wake_up(now)
+        self._cancel_idle_vignette(now)
+        self.squash_spring.kick(2.6)
+
+    def is_dizzy(self, now: float) -> bool:
+        return now < self.dizzy_until or self.dizzy_amount > 0.25
+
+    def on_cheek_stroke(self, dx: float, dy: float, now: float) -> bool:
+        """Gentle cheek/chin rub -> sweet wink + progressive pink blush + warm hearts."""
+        dist = math.hypot(dx, dy)
+        if dist < 1.5:
+            return False
+        self._wake_up(now)
+        self._cancel_idle_vignette(now)
+        prev = self.cheek_energy
+        self.cheek_energy = min(1.0, self.cheek_energy + dist * 0.012)
+        if self.cheek_energy > 0.30:
+            self.angry_until = 0.0
+            self.flustered_until = 0.0
+        self.pet_dir_x = max(-1.0, min(1.0, self.pet_dir_x * 0.84 + (dx / max(4.0, dist)) * 0.30))
+        if self.cheek_energy > 0.26 and random.random() < 0.15:
+            hx = random.uniform(44.0, 56.0) if random.random() < 0.5 else random.uniform(222.0, 236.0)
+            self._spawn_particle('heart', hx, random.uniform(66.0, 82.0))
+        return self.cheek_energy > 0.22 or prev <= 0.22
 
     def set_privacy_mode(self, active: bool, now: float) -> None:
         if self.privacy_mode == active:
@@ -562,6 +773,7 @@ class TypingCompanionRenderer:
             self.drowsy = False
             self.sleeping = False
             self.last_input_at = now
+            self._cancel_idle_vignette(now)
             if not repeat:
                 self._burst_key_count += 1
             if vk in (0x08, 0x2E):  # Backspace / Delete spam -> cute pouty angry Bailong (💢)!
@@ -661,8 +873,17 @@ class TypingCompanionRenderer:
             paw.held_vks.pop()
 
     def on_mouse_move(self, nx: float, ny: float, now: float) -> None:
-        self.mouse_nx = max(0.0, min(1.0, nx))
-        self.mouse_ny = max(0.0, min(1.0, ny))
+        nx_c = max(0.0, min(1.0, nx))
+        ny_c = max(0.0, min(1.0, ny))
+        if self._last_ptr_norm is not None:
+            dist = math.hypot(nx_c - self._last_ptr_norm[0], ny_c - self._last_ptr_norm[1])
+            if dist > 0.002:
+                self._pointer_samples.append((now, dist))
+                if dist > 0.015:
+                    self._cancel_idle_vignette(now)
+        self._last_ptr_norm = (nx_c, ny_c)
+        self.mouse_nx = nx_c
+        self.mouse_ny = ny_c
         self.mouse_active_at = now
         if not self.left_paw.held_vks:
             self.left_paw.mode = 'mouse'
@@ -719,10 +940,24 @@ class TypingCompanionRenderer:
         self.mouse_active_at = now
         self.wheel_pulse = 1.0 if delta > 0 else -1.0
 
+    def render_pacing_tier(self, now: float) -> str:
+        """4-tier smart frame pacing modeled on KuroCat: action(60fps) -> ambient(24fps) -> idle(15fps) -> sleep(10fps)."""
+        if self.is_animating_fast(now):
+            return 'action'
+        if self.sleep_amount > 0.92 and not self.particles:
+            return 'sleep'
+        if self._idle_act is not None or (now - self.mouse_active_at < 1.2) or self.curious_amount > 0.03:
+            return 'ambient'
+        return 'idle'
+
     def is_animating_fast(self, now: float) -> bool:
+        if self.is_dragging or self.drag_amount > 0.02 or abs(self.drag_swing) > 0.04 or abs(self.squash_spring.x) > 0.03:
+            return True
+        if self._expr_blend < 0.99 or self.dizzy_amount > 0.02 or self.cheek_energy > 0.05:
+            return True
         if self.pressed_keys or self.mouse_left or self.mouse_right or self.mouse_middle:
             return True
-        if self.left_paw.mode in ('poke', 'curled') or self.right_paw.mode in ('poke', 'curled'):
+        if self.left_paw.mode in ('poke', 'curled', 'dangle') or self.right_paw.mode in ('poke', 'curled', 'dangle'):
             return True
         if self.left_paw.lift > 0.03 or self.right_paw.lift > 0.03:
             return True
@@ -736,6 +971,7 @@ class TypingCompanionRenderer:
             or now < self.starry_until
             or now < self.smug_until
             or now < self.flustered_until
+            or now < self.dizzy_until
             or now < self.manual_expr_until
             or self.pet_energy > 0.05
         ):
@@ -747,6 +983,23 @@ class TypingCompanionRenderer:
         return False
 
     def _update_paw(self, paw: PawState, dt: float, now: float) -> None:
+        if self.drag_amount > 0.15:
+            paw.mode = 'dangle'
+            sh = self._shoulder_world(paw.side)
+            sway_x = self.drag_swing * 15.0 + math.sin(self.elapsed * 5.2 + (0.0 if paw.side == 'left' else 1.4)) * 3.0 * self.drag_amount
+            tx = sh.x() + (-10.0 if paw.side == 'left' else 10.0) + sway_x
+            ty = sh.y() + 26.0 + self.drag_amount * 7.0
+            want_lift = 0.25
+            follow = 1.0 - math.exp(-24.0 * dt)
+            paw.x += (tx - paw.x) * follow
+            paw.y += (ty - paw.y) * follow
+            paw.lift += (want_lift - paw.lift) * (1.0 - math.exp(-18.0 * dt))
+            paw.squash = max(0.0, paw.squash * math.exp(-12.0 * dt))
+            return
+
+        if paw.mode == 'dangle':
+            paw.mode = 'mouse' if paw.side == 'left' else 'idle'
+
         has_held = bool(paw.held_vks)
         if has_held:
             self._retarget_to_latest_held(paw)
@@ -785,9 +1038,13 @@ class TypingCompanionRenderer:
         else:
             if paw.side == 'left':
                 tx, ty = self._mouse_grip_world()
+                want_lift = 0.0
             else:
                 tx, ty = self._right_rest_world()
-            want_lift = 0.0
+                want_lift = 0.0
+                if self._idle_act is not None and self._idle_act.get('kind') == 'paw_fidget':
+                    u = max(0.0, min(1.0, (now - self._idle_act['t0']) / max(0.01, self._idle_act['dur'])))
+                    want_lift = 0.55 * abs(math.sin(u * math.pi * 2.0))
 
         follow_rate = 38.0 if paw.mode == 'poke' else (30.0 if paw.mode == 'mouse' else 20.0)
         follow = 1.0 - math.exp(-follow_rate * dt)
@@ -796,18 +1053,142 @@ class TypingCompanionRenderer:
         paw.lift += (want_lift - paw.lift) * (1.0 - math.exp(-24.0 * dt))
         paw.squash = max(0.0, paw.squash * math.exp(-12.0 * dt))
 
+    def _step_idle_vignettes(self, now: float, idle_for: float) -> tuple[float, float, float, float]:
+        """Idle life director (modeled on KuroCat): head_tilt, ambient_look, slow_blink, paw_fidget, doze_nod."""
+        extra_lean = 0.0
+        extra_bob = 0.0
+        look_gx = 0.0
+        look_gy = 0.0
+        blocked = (
+            self.privacy_mode
+            or self.is_dragging
+            or self.sleeping
+            or now < self.angry_until
+            or now < self.flustered_until
+            or now < self.dizzy_until
+            or now < self.celebrate_until
+            or now < self.starry_until
+            or self.pet_energy > 0.15
+            or self.cheek_energy > 0.15
+            or bool(self.pressed_keys)
+        )
+        if blocked:
+            self._idle_act = None
+            return extra_lean, extra_bob, look_gx, look_gy
+
+        if self._idle_act is not None:
+            elapsed_act = now - self._idle_act['t0']
+            dur = max(0.01, self._idle_act['dur'])
+            if elapsed_act >= dur:
+                self._idle_act = None
+                self._doze_jolt_fired = False
+                self._next_idle_act_at = now + random.uniform(7.5, 13.5)
+            else:
+                u = elapsed_act / dur
+                kind = self._idle_act['kind']
+                if kind == 'head_tilt':
+                    env = math.sin(u * math.pi)
+                    extra_lean = self._idle_act['dir'] * 0.095 * env
+                elif kind == 'ambient_look':
+                    env = math.sin(u * math.pi)
+                    look_gx = self._idle_act['gx'] * env
+                    look_gy = self._idle_act['gy'] * env
+                    extra_lean = (self._idle_act['gx'] / 6.0) * 0.032 * env
+                elif kind == 'doze_nod':
+                    if u < 0.72:
+                        p = u / 0.72
+                        extra_bob = 3.2 * (p * p)
+                        extra_lean = 0.055 * p
+                    else:
+                        if not self._doze_jolt_fired:
+                            self._doze_jolt_fired = True
+                            self.bob_spring.kick(-11.0)
+                            self.squash_spring.kick(-2.4)
+                        extra_bob = -0.6 * (1.0 - (u - 0.72) / 0.28)
+                return extra_lean, extra_bob, look_gx, look_gy
+
+        # Start a new vignette when quietly idle
+        if idle_for >= 26.0 and idle_for < 38.0 and not self._doze_done_this_idle:
+            self._doze_done_this_idle = True
+            self._doze_jolt_fired = False
+            self._idle_act = {'kind': 'doze_nod', 't0': now, 'dur': 2.8}
+        elif idle_for >= 7.5 and not self.drowsy and now >= self._next_idle_act_at:
+            kind = random.choice(('head_tilt', 'ambient_look', 'slow_blink', 'paw_fidget'))
+            if kind == 'head_tilt':
+                self._idle_act = {'kind': kind, 't0': now, 'dur': 2.2, 'dir': random.choice((-1.0, 1.0))}
+            elif kind == 'ambient_look':
+                self._idle_act = {
+                    'kind': kind,
+                    't0': now,
+                    'dur': 2.5,
+                    'gx': random.choice((-4.8, 4.8)),
+                    'gy': random.uniform(-2.6, -0.8),
+                }
+            elif kind == 'slow_blink':
+                self._idle_act = {'kind': kind, 't0': now, 'dur': 0.44}
+            else:
+                self._idle_act = {'kind': kind, 't0': now, 'dur': 1.25}
+        return extra_lean, extra_bob, look_gx, look_gy
+
     def step(self, now: float, dt: float) -> None:
         dt = min(0.05, max(0.001, dt))
+        self.elapsed += dt
+        self._last_step_now = now
 
-        if not self.privacy_mode and (now < self.celebrate_until or now < self.starry_until or now < self.angry_until or now < self.flustered_until):
+        # Drag lift, pendulum swing & landing squash springs
+        self.drag_amount = max(0.0, min(1.12, self.drag_spring.step(1.0 if self.is_dragging else 0.0, dt)))
+        drag_swing_target = (
+            max(-2.0, min(2.0, -self.drag_vel_x * 1.05 + math.sin(self.elapsed * 3.8) * 0.36))
+            if self.is_dragging
+            else 0.0
+        )
+        self.drag_swing = max(-2.2, min(2.2, self.drag_swing_spring.step(drag_swing_target, dt)))
+        self.drag_vel_x *= math.exp(-5.5 * dt)
+        self.squash_spring.step(0.0, dt)
+
+        # Dizzy continuous channel (orbiting golden stars + subtle drunken wobble)
+        dizzy_active = not self.privacy_mode and now < self.dizzy_until
+        self.dizzy_amount += ((1.0 if dizzy_active else 0.0) - self.dizzy_amount) * (1.0 - math.exp(-(14.0 if dizzy_active else 5.5) * dt))
+        if self.dizzy_amount < 0.004 and not dizzy_active:
+            self.dizzy_amount = 0.0
+        if self.dizzy_amount > 0.004:
+            self.dizzy_phase = (self.dizzy_phase + dt * (5.2 + self.dizzy_amount * 2.4)) % (math.pi * 2.0)
+
+        # Fast pointer movement triggers Curious dilated eyes (when awake & not typing)
+        self._pointer_samples = [(t, d) for t, d in self._pointer_samples if now - t <= 0.22]
+        ptr_speed = sum(d for _, d in self._pointer_samples) / 0.22
+        can_curious = (
+            not self.sleeping
+            and not self.privacy_mode
+            and not self.is_dragging
+            and now >= self.angry_until
+            and now >= self.dizzy_until
+            and (now - self.last_key_at) > 0.90
+        )
+        if can_curious and len(self._pointer_samples) >= 3 and ptr_speed > 0.85:
+            self.curious_until = max(self.curious_until, now + 2.0)
+        curious_on = can_curious and now < self.curious_until
+        self.curious_amount += ((1.0 if curious_on else 0.0) - self.curious_amount) * (1.0 - math.exp(-(12.0 if curious_on else 4.5) * dt))
+        if self.curious_amount < 0.004 and not curious_on:
+            self.curious_amount = 0.0
+
+        idle_for = max(0.0, now - self.last_input_at)
+        if not self.privacy_mode and (
+            self.is_dragging
+            or now < self.celebrate_until
+            or now < self.starry_until
+            or now < self.angry_until
+            or now < self.flustered_until
+            or now < self.dizzy_until
+        ):
             self.drowsy = False
             self.sleeping = False
         elif not self.privacy_mode and not self.pressed_keys:
-            idle_for = now - self.last_input_at
             if idle_for > 95.0:
                 if not self.sleeping:
                     self.sleeping = True
                     self.drowsy = False
+                    self._idle_act = None
                     self._next_zzz_at = now + 0.4
             elif idle_for > 38.0:
                 if not self.drowsy and not self.sleeping:
@@ -816,6 +1197,15 @@ class TypingCompanionRenderer:
             else:
                 self.drowsy = False
                 self.sleeping = False
+
+        want_sleep = 1.0 if (self.sleeping and not self.privacy_mode and not self.is_dragging) else 0.0
+        self.sleep_amount += (want_sleep - self.sleep_amount) * (1.0 - math.exp(-(1.6 if want_sleep else 6.5) * dt))
+        if self.sleep_amount < 0.002 and not want_sleep:
+            self.sleep_amount = 0.0
+
+        # Phase-integrated breathing: smoothly slows down & deepens during sleep with zero phase jump
+        breath_freq = 2.1 - self.sleep_amount * 0.95
+        self.breath_phase = (self.breath_phase + dt * breath_freq) % (math.pi * 2.0)
 
         if (self.sleeping or self.drowsy) and now >= self._next_zzz_at:
             self._next_zzz_at = now + (2.1 if self.sleeping else 2.6)
@@ -851,8 +1241,14 @@ class TypingCompanionRenderer:
             self.mood_changed_at = now
 
         self.pet_energy *= math.exp(-1.35 * dt)
-        if self.pet_energy < 0.05:
+        self.cheek_energy *= math.exp(-1.20 * dt)
+        if self.pet_energy < 0.05 and self.cheek_energy < 0.05:
             self.pet_dir_x *= math.exp(-4.0 * dt)
+        blush_target = max(self.pet_energy, self.cheek_energy, 0.72 if now < self.happy_until else 0.0)
+        self.blush_amount += (blush_target - self.blush_amount) * (1.0 - math.exp(-7.0 * dt))
+        if self.blush_amount < 0.01 and blush_target <= 0.01:
+            self.blush_amount = 0.0
+
         self.wheel_pulse *= math.exp(-9.0 * dt)
         if not self.mouse_left:
             self.mouse_left_press *= math.exp(-14.0 * dt)
@@ -861,17 +1257,44 @@ class TypingCompanionRenderer:
         if not self.mouse_middle:
             self.mouse_middle_press *= math.exp(-14.0 * dt)
 
-        if now >= self.next_blink_at:
-            self.blink_until = now + 0.135
-            self.next_blink_at = now + random.uniform(4.5, 7.2)
+        # Natural blink with 20% cute double-blink cadence
+        if self._double_blink_at > 0.0 and now >= self._double_blink_at:
+            self._double_blink_at = 0.0
+            self.blink_until = now + 0.12
+        elif now >= self.next_blink_at:
+            self.blink_until = now + 0.13
+            if random.random() < 0.20:
+                self._double_blink_at = now + 0.22
+            self.next_blink_at = now + random.uniform(4.2, 7.0)
+
+        # Idle vignette choreography
+        v_lean, v_bob, v_gx, v_gy = self._step_idle_vignettes(now, idle_for)
+
+        # Expression transition cross-fade (100ms smooth blend + micro squash pop on emotion change)
+        target_expr = self.choose_expression(now)
+        if target_expr != self._curr_expr:
+            self._prev_expr = self._curr_expr
+            self._curr_expr = target_expr
+            self._expr_blend = 0.0
+            self._expr_changed_at = now
+            if target_expr in ('angry', 'flustered'):
+                self.squash_spring.kick(1.8)
+            elif target_expr in ('happy', 'starry', 'wink', 'smug'):
+                self.squash_spring.kick(-1.5)
+        if self._expr_blend < 1.0:
+            self._expr_blend = min(1.0, self._expr_blend + dt / 0.10)
 
         if self.privacy_mode:
             shift_target = 0.0
             bob_target = 0.5 if (now - self.privacy_pulse_at < 0.16) else 0.0
             lean_target = 0.0
+        elif self.is_dragging:
+            shift_target = 0.0
+            bob_target = 0.0
+            lean_target = 0.0
         elif self.sleeping:
             shift_target = 0.0
-            bob_target = 1.2 + math.sin(now * 1.6) * 0.5
+            bob_target = 1.2 + math.sin(self.breath_phase) * 1.15
             lean_target = 0.0
         else:
             if now - self.last_key_at < 0.75:
@@ -881,8 +1304,9 @@ class TypingCompanionRenderer:
             else:
                 shift_target = (self.mouse_nx - 0.5) * 5.0
                 reach_lean = (self.mouse_nx - 0.5) * 0.022
-            bob_target = math.sin(now * 2.1) * 0.45
-            lean_target = self.pet_dir_x * 0.028 if self.pet_energy > 0.22 else reach_lean
+            breath_amp = 0.85 + self.sleep_amount * 0.65
+            bob_target = math.sin(self.breath_phase) * breath_amp + v_bob
+            lean_target = (self.pet_dir_x * 0.028 if max(self.pet_energy, self.cheek_energy) > 0.22 else reach_lean) + v_lean
 
         self.shift_spring.step(shift_target, dt)
         self.bob_spring.step(bob_target, dt)
@@ -891,10 +1315,12 @@ class TypingCompanionRenderer:
         self._update_paw(self.left_paw, dt, now)
         self._update_paw(self.right_paw, dt, now)
 
-        # Real Global Desktop Mouse Cursor Eye Tracking
+        # Real Global Desktop Mouse Cursor Eye Tracking (+ ambient_look vignette)
         gaze_tx, gaze_ty = 0.0, 0.0
-        if self.choose_expression(now) == 'idle':
-            if self.has_cursor_vec:
+        if target_expr == 'idle':
+            if abs(v_gx) > 0.05 or abs(v_gy) > 0.05:
+                gaze_tx, gaze_ty = v_gx, v_gy
+            elif self.has_cursor_vec:
                 dist = math.hypot(self.cursor_dx, self.cursor_dy)
                 if dist > 4.0:
                     ux, uy = self.cursor_dx / dist, self.cursor_dy / dist
@@ -922,7 +1348,11 @@ class TypingCompanionRenderer:
         for pt in self.particles:
             pt.x += pt.vx * dt
             pt.y += pt.vy * dt
-            pt.life -= 1.05 * dt
+            if pt.kind == 'dust':
+                pt.vx *= math.exp(-5.0 * dt)
+                pt.life -= 2.2 * dt
+            else:
+                pt.life -= 1.05 * dt
         self.particles = [pt for pt in self.particles if pt.life > 0.0]
 
     def _mouse_local_pos(self) -> tuple[float, float]:
@@ -943,7 +1373,7 @@ class TypingCompanionRenderer:
         return self.deck.local_to_world_xy(gx, gy)
 
     def _clamped_bob(self) -> float:
-        return max(-1.8, min(1.8, self.bob_spring.x))
+        return max(-3.2, min(4.2, self.bob_spring.x))
 
     def _spawn_particle(self, kind: str, x: float, y: float) -> None:
         if len(self.particles) >= 10:
@@ -972,12 +1402,38 @@ class TypingCompanionRenderer:
         return (dx * dx + dy * dy) <= 1.0
 
     def is_head_point(self, x: float, y: float, widget_w: float, widget_h: float) -> bool:
+        return self.hover_zone(x, y, widget_w, widget_h) == 'head'
+
+    def hover_zone(self, x: float, y: float, widget_w: float, widget_h: float) -> str:
+        """Distinguish headpat zone, cheek/chin rub zone, and body zone."""
         if widget_w <= 0 or widget_h <= 0:
-            return False
+            return 'none'
         lx = x * (COMPANION_W / widget_w)
         ly = y * (COMPANION_H / widget_h)
         eye = self.eye_logical_pos()
-        return math.hypot(lx - eye.x(), ly - (eye.y() - 10.0)) <= 60.0
+        if math.hypot(lx - eye.x(), ly - (eye.y() - 16.0)) <= 48.0:
+            return 'head'
+        if math.hypot(lx - eye.x(), ly - (eye.y() + 18.0)) <= 36.0:
+            return 'cheek'
+        if self.hit_test(x, y, widget_w, widget_h):
+            return 'body'
+        return 'none'
+
+    def _body_transform_params(self, now: float) -> tuple[float, float, float, float, float]:
+        """Compute (lift_y, rot_deg, scale_x, scale_y, pivot_y) combining drag lift, swing, squash, breath & dizzy wobble."""
+        d = min(1.0, max(0.0, self.drag_amount))
+        sq = max(-0.12, min(0.12, self.squash_spring.x * 0.016))
+        breath_sy = 0.007 * math.sin(self.breath_phase) * (1.0 - d)
+        lift_y = -6.5 * d
+        dizzy_wobble = math.sin(self.dizzy_phase * 0.8) * 5.2 * self.dizzy_amount
+        angry_shiver = 0.0
+        if now < self.angry_until and (now - self._expr_changed_at) < 0.35:
+            angry_shiver = math.sin(now * 58.0) * 1.4
+        rot_deg = math.degrees(self.pet_lean_spring.x) + self.drag_swing * 11.5 * d + dizzy_wobble + angry_shiver
+        scale_x = 1.0 - 0.05 * d + sq
+        scale_y = 1.0 + 0.07 * d - sq + breath_sy
+        pivot_y = self.CHAR_ORIGIN_Y + 28.0 if d > 0.1 else self.deck.DESK_PIVOT_Y
+        return lift_y, rot_deg, scale_x, scale_y, pivot_y
 
     def paint(self, painter: QPainter, target_rect: QRectF, dpr: float, now: float) -> None:
         painter.save()
@@ -996,12 +1452,17 @@ class TypingCompanionRenderer:
         expr = self.choose_expression(now)
 
         # Layer 1: Slim compact Q-version Bailong upper body behind the +9.65° BongoCat desk
-        self._draw_bongo_body(painter, scaled, expr)
+        self._draw_bongo_body(painter, scaled, expr, now)
 
         # Layer 2: +9.65° BongoCat-tilted desk mat + live 180° 3D mechanical keyboard + live 3D downward mouse
         pw = max(1, round(target_rect.width() * dpr))
         ph = max(1, round(target_rect.height() * dpr))
         deck_pm = self.deck.static_deck_pixmap(pw, ph)
+        d_clamped = min(1.0, max(0.0, self.drag_amount))
+        painter.save()
+        if d_clamped > 0.01:
+            painter.setOpacity(1.0 - 0.16 * d_clamped)
+            painter.translate(0.0, 2.6 * d_clamped)
         painter.drawPixmap(QRectF(0.0, 0.0, COMPANION_W, COMPANION_H), deck_pm, QRectF(deck_pm.rect()))
 
         painter.save()
@@ -1023,6 +1484,7 @@ class TypingCompanionRenderer:
 
         self._draw_3d_downward_mouse_local(painter)
         painter.restore()
+        painter.restore()
 
         for rp in self.ripples:
             painter.save()
@@ -1036,31 +1498,18 @@ class TypingCompanionRenderer:
             self._draw_original_paw(painter, self._shoulder_world('left'), self.left_paw)
             self._draw_original_paw(painter, self._shoulder_world('right'), self.right_paw)
             # Layer 4: Live2D front overlay (lower chin, side-hair & center white halter bodice) covering shoulder sockets!
-            self._draw_collar_front_overlay(painter, scaled)
+            self._draw_collar_front_overlay(painter, scaled, now)
 
-        # Layer 5: Crisp 3D floating keycap / LMB / RMB bubbles + cel-shaded hearts / Zzz
+        # Layer 4.5: Procedural micro-expression overlays (💢 / 💧 / progressive blush / orbiting dizzy stars)
+        self._draw_expression_overlays(painter, expr, now)
+
+        # Layer 5: Crisp 3D floating keycap / LMB / RMB bubbles + cel-shaded hearts / Zzz / landing dust
         self._draw_key_bubbles(painter, now)
         self._draw_particles(painter)
 
         painter.restore()
 
-    def _draw_bongo_body(self, painter: QPainter, scaled: dict[str, QPixmap], expr: str) -> None:
-        bob = self._clamped_bob()
-        lean_deg = math.degrees(self.pet_lean_spring.x)
-
-        painter.save()
-        if abs(lean_deg) >= 0.12:
-            painter.translate(self.deck.DESK_PIVOT_X, self.deck.DESK_PIVOT_Y)
-            painter.rotate(lean_deg)
-            painter.translate(-self.deck.DESK_PIVOT_X, -self.deck.DESK_PIVOT_Y)
-
-        dest = QRectF(
-            self.CHAR_ORIGIN_X + self.shift_spring.x,
-            self.CHAR_ORIGIN_Y + bob,
-            self.CHAR_DRAW_W,
-            self.CHAR_DRAW_H,
-        )
-
+    def _draw_single_body_expr(self, painter: QPainter, scaled: dict[str, QPixmap], dest: QRectF, expr: str) -> None:
         gx = self.eye_x_spring.x
         gy = self.eye_y_spring.x
         gaze_mag = math.hypot(gx, gy)
@@ -1069,41 +1518,175 @@ class TypingCompanionRenderer:
             and not scaled.get('bongo_irises', QPixmap()).isNull()
             and not scaled.get('bongo_eye_frame', QPixmap()).isNull()
         )
-
-        if expr == 'idle' and has_live_layers and gaze_mag >= 0.18:
+        if expr == 'idle' and has_live_layers and (gaze_mag >= 0.18 or self.curious_amount > 0.04):
             pm_sclera = scaled['bongo_sclera']
             pm_iris = scaled['bongo_irises']
             pm_frame = scaled['bongo_eye_frame']
             painter.drawPixmap(dest, pm_sclera, QRectF(pm_sclera.rect()))
             shift_scale = self.CHAR_DRAW_W / self._body_size
-            painter.drawPixmap(dest.translated(gx * shift_scale, gy * shift_scale), pm_iris, QRectF(pm_iris.rect()))
+            iris_dest = dest.translated(gx * shift_scale, gy * shift_scale)
+            if self.curious_amount > 0.04:
+                # Subtle curious pupil dilation (up to +5.5%) when tracking fast pointer movement
+                dilate = 1.0 + 0.055 * min(1.0, self.curious_amount)
+                cx = dest.left() + self._eye_center_norm[0] * dest.width()
+                cy = dest.top() + self._eye_center_norm[1] * dest.height()
+                painter.save()
+                painter.translate(cx, cy)
+                painter.scale(dilate, dilate)
+                painter.translate(-cx, -cy)
+                painter.drawPixmap(iris_dest, pm_iris, QRectF(pm_iris.rect()))
+                painter.restore()
+            else:
+                painter.drawPixmap(iris_dest, pm_iris, QRectF(pm_iris.rect()))
             painter.drawPixmap(dest, pm_frame, QRectF(pm_frame.rect()))
         else:
             pm = scaled.get(f'bongo_body_{expr}') or scaled.get('bongo_body_idle')
             if pm is not None and not pm.isNull():
                 painter.drawPixmap(dest, pm, QRectF(pm.rect()))
+
+    def _draw_bongo_body(self, painter: QPainter, scaled: dict[str, QPixmap], expr: str, now: float) -> None:
+        bob = self._clamped_bob()
+        lift_y, rot_deg, scale_x, scale_y, pivot_y = self._body_transform_params(now)
+
+        painter.save()
+        pivot_x = self.deck.DESK_PIVOT_X
+        if abs(rot_deg) >= 0.08 or abs(scale_x - 1.0) >= 0.002 or abs(scale_y - 1.0) >= 0.002:
+            painter.translate(pivot_x, pivot_y)
+            if abs(rot_deg) >= 0.08:
+                painter.rotate(rot_deg)
+            if abs(scale_x - 1.0) >= 0.002 or abs(scale_y - 1.0) >= 0.002:
+                painter.scale(scale_x, scale_y)
+            painter.translate(-pivot_x, -pivot_y)
+
+        dest = QRectF(
+            self.CHAR_ORIGIN_X + self.shift_spring.x,
+            self.CHAR_ORIGIN_Y + bob + lift_y,
+            self.CHAR_DRAW_W,
+            self.CHAR_DRAW_H,
+        )
+
+        # Smooth 100ms cross-fade when switching between two expressions (zero harsh PPT snap!)
+        if self._expr_blend < 0.99 and self._prev_expr != expr and expr == self._curr_expr:
+            self._draw_single_body_expr(painter, scaled, dest, self._prev_expr)
+            painter.save()
+            painter.setOpacity(max(0.0, min(1.0, self._expr_blend)))
+            self._draw_single_body_expr(painter, scaled, dest, expr)
+            painter.restore()
+        else:
+            self._draw_single_body_expr(painter, scaled, dest, expr)
         painter.restore()
 
-    def _draw_collar_front_overlay(self, painter: QPainter, scaled: dict[str, QPixmap]) -> None:
+    def _draw_collar_front_overlay(self, painter: QPainter, scaled: dict[str, QPixmap], now: float) -> None:
         """Draw lower chin, front side-hair locks & center white halter bodice ON TOP of shoulder sockets (Live2D Layer 4)."""
         pm = scaled.get('bongo_collar_front')
         if pm is None or pm.isNull():
             return
         bob = self._clamped_bob()
-        lean_deg = math.degrees(self.pet_lean_spring.x)
+        lift_y, rot_deg, scale_x, scale_y, pivot_y = self._body_transform_params(now)
         painter.save()
-        if abs(lean_deg) >= 0.12:
-            painter.translate(self.deck.DESK_PIVOT_X, self.deck.DESK_PIVOT_Y)
-            painter.rotate(lean_deg)
-            painter.translate(-self.deck.DESK_PIVOT_X, -self.deck.DESK_PIVOT_Y)
+        pivot_x = self.deck.DESK_PIVOT_X
+        if abs(rot_deg) >= 0.08 or abs(scale_x - 1.0) >= 0.002 or abs(scale_y - 1.0) >= 0.002:
+            painter.translate(pivot_x, pivot_y)
+            if abs(rot_deg) >= 0.08:
+                painter.rotate(rot_deg)
+            if abs(scale_x - 1.0) >= 0.002 or abs(scale_y - 1.0) >= 0.002:
+                painter.scale(scale_x, scale_y)
+            painter.translate(-pivot_x, -pivot_y)
         dest = QRectF(
             self.CHAR_ORIGIN_X + self.shift_spring.x,
-            self.CHAR_ORIGIN_Y + bob,
+            self.CHAR_ORIGIN_Y + bob + lift_y,
             self.CHAR_DRAW_W,
             self.CHAR_DRAW_H,
         )
         painter.drawPixmap(dest, pm, QRectF(pm.rect()))
         painter.restore()
+
+    def _draw_expression_overlays(self, painter: QPainter, expr: str, now: float) -> None:
+        """Procedural micro-expression polish: progressive cheek blush, pulsing 💢, bobbing 💧, and 3D orbiting dizzy stars."""
+        eye = self.eye_logical_pos()
+        lift_y, _, _, _, _ = self._body_transform_params(now)
+        ex, ey = eye.x(), eye.y() + lift_y
+
+        # 1) Progressive soft pink cheek blush while being petted or cheek-rubbed
+        if self.blush_amount > 0.06 and expr in ('happy', 'wink', 'idle', 'starry'):
+            alpha = int(105 * min(1.0, self.blush_amount))
+            for side in (-1.0, 1.0):
+                cx = ex + side * 24.0
+                cy = ey + 11.5
+                grad = QRadialGradient(QPointF(cx, cy), 11.5)
+                grad.setColorAt(0.0, QColor(255, 134, 174, alpha))
+                grad.setColorAt(1.0, QColor(255, 134, 174, 0))
+                painter.save()
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(grad)
+                painter.drawEllipse(QPointF(cx, cy), 11.5, 6.2)
+                painter.restore()
+
+        # 2) Pulsing anime anger vein (💢) when pouty angry
+        if expr == 'angry':
+            pulse = 1.0 + 0.14 * math.sin(now * 14.0)
+            ax, ay = ex + 36.0, ey - 28.0
+            painter.save()
+            painter.translate(ax, ay)
+            painter.scale(pulse, pulse)
+            pen = QPen(QColor('#e8536a'), 2.1, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            for sx, sy in ((-1, -1), (1, -1), (-1, 1), (1, 1)):
+                path = QPainterPath()
+                path.moveTo(sx * 2.2, sy * 6.0)
+                path.quadTo(sx * 2.4, sy * 2.4, sx * 6.0, sy * 2.2)
+                painter.drawPath(path)
+            painter.restore()
+
+        # 3) Bobbing translucent sweat/tear drop (💧) when flustered (and not dizzy)
+        if expr == 'flustered' and self.dizzy_amount < 0.25:
+            drop_y = ey - 16.0 + math.sin(now * 6.2) * 2.2
+            drop_x = ex + 34.0
+            path = QPainterPath()
+            path.moveTo(drop_x, drop_y - 6.5)
+            path.cubicTo(drop_x + 4.8, drop_y - 0.5, drop_x + 4.6, drop_y + 5.5, drop_x, drop_y + 5.5)
+            path.cubicTo(drop_x - 4.6, drop_y + 5.5, drop_x - 4.8, drop_y - 0.5, drop_x, drop_y - 6.5)
+            painter.save()
+            painter.setBrush(QColor(152, 212, 255, 225))
+            painter.setPen(QPen(QColor(LINEART_HEX), 1.35))
+            painter.drawPath(path)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(255, 255, 255, 220))
+            painter.drawEllipse(QPointF(drop_x - 1.3, drop_y + 1.0), 1.2, 2.0)
+            painter.restore()
+
+        # 4) 3D orbiting golden stars above head when shaken dizzy (😵‍💫)
+        if self.dizzy_amount > 0.08:
+            orbit_cx, orbit_cy = ex, ey - 38.0
+            rx, ry = 36.0, 9.5
+            stars = []
+            for idx in range(3):
+                ang = self.dizzy_phase + idx * (math.pi * 2.0 / 3.0)
+                depth = math.sin(ang)  # -1 back, +1 front
+                sx = orbit_cx + math.cos(ang) * rx
+                sy = orbit_cy + depth * ry
+                stars.append((depth, sx, sy, 4.6 + 1.6 * (depth + 1.0) * 0.5))
+            stars.sort(key=lambda item: item[0])
+            for depth, sx, sy, sz in stars:
+                painter.save()
+                painter.setOpacity(min(1.0, self.dizzy_amount) * (0.55 + 0.45 * (depth + 1.0) * 0.5))
+                painter.translate(sx, sy)
+                painter.rotate(math.degrees(self.dizzy_phase * 1.3))
+                star_path = QPainterPath()
+                for k in range(10):
+                    r = sz if k % 2 == 0 else sz * 0.44
+                    a = -math.pi * 0.5 + k * math.pi / 5.0
+                    pt = QPointF(math.cos(a) * r, math.sin(a) * r)
+                    if k == 0:
+                        star_path.moveTo(pt)
+                    else:
+                        star_path.lineTo(pt)
+                star_path.closeSubpath()
+                painter.setBrush(QColor('#ffd86b'))
+                painter.setPen(QPen(QColor(LINEART_HEX), 1.2))
+                painter.drawPath(star_path)
+                painter.restore()
 
     def _draw_chibi_arm(
         self,
@@ -1473,6 +2056,11 @@ class TypingCompanionRenderer:
                 painter.drawText(QPointF(pt.x, pt.y), 'Zzz')
             elif pt.kind == 'heart':
                 self._draw_anime_heart(painter, pt.x, pt.y, size=5.6)
+            elif pt.kind == 'dust':
+                r_dust = 5.2 + (1.0 - pt.life) * 4.5
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(218, 212, 232, int(180 * max(0.0, pt.life))))
+                painter.drawEllipse(QPointF(pt.x, pt.y), r_dust, r_dust * 0.68)
             else:
                 painter.setPen(QColor('#9c7fe6'))
                 painter.drawText(QPointF(pt.x, pt.y), '✦')
