@@ -381,6 +381,74 @@ class DualProviderUiTests(unittest.TestCase):
                     pet.close()
                     APP.processEvents()
 
+    def test_ag_quota_card_click_install_or_login_flow(self):
+        import enhanced
+        import desktop
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QMessageBox
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            cfg = tmp_dir / 'settings.json'
+            with patch.object(enhanced, 'STATE_DIR', tmp_dir), \
+                 patch.object(enhanced, 'CONFIG', cfg), \
+                 patch.object(desktop, 'STATE_DIR', tmp_dir), \
+                 patch.object(desktop, 'CONFIG', cfg), \
+                 patch('desktop_settings.autostart_enabled', return_value=False), \
+                 patch('codex_startup.enabled', return_value=False):
+                pet = desktop.DesktopPet(monitor=False)
+                try:
+                    pet.open_settings()
+                    APP.processEvents()
+                    s = pet.settings_dialog
+                    s.build_page(2)
+                    APP.processEvents()
+
+                    ag_idx = s.provider_switch.findData('antigravity')
+                    s.provider_switch.setCurrentIndex(ag_idx, False)
+                    APP.processEvents()
+
+                    card = s.ag_health_panel.cards['quota']
+                    action_lbl = s.ag_health_panel.action_labels['quota']
+
+                    # 1) CLI missing + degraded quota -> shows one-click install CTA & prompts on click
+                    with patch('antigravity_adapter.find_agy_cli', return_value=None):
+                        pet.ag_quota_ready([], 'Antigravity 桌面端', 'ag_desktop_only')
+                        APP.processEvents()
+                        self.assertTrue(card._actionable)
+                        self.assertIn('一键安装', action_lbl.text())
+                        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No) as qbox:
+                            QTest.mouseClick(card, Qt.MouseButton.LeftButton)
+                            APP.processEvents()
+                            qbox.assert_called_once()
+
+                    # 2) CLI present + degraded quota -> shows first-time login CTA & opens terminal on click (even via child label)
+                    fake_cli = tmp_dir / 'agy'
+                    fake_cli.write_text('#!/bin/sh\n', encoding='utf-8')
+                    with patch('antigravity_adapter.find_agy_cli', return_value=fake_cli), \
+                         patch('antigravity_adapter.launch_agy_login_terminal', return_value=True) as launcher:
+                        pet.ag_quota_ready([], 'Antigravity CLI', 'ag_cli_login')
+                        APP.processEvents()
+                        self.assertTrue(card._actionable)
+                        self.assertIn('首次登录', action_lbl.text())
+                        QTest.mouseClick(action_lbl, Qt.MouseButton.LeftButton)
+                        APP.processEvents()
+                        launcher.assert_called_once_with(fake_cli)
+
+                    # 3) Quota available -> card returns to calm non-clickable state
+                    pet.ag_quota_ready(
+                        [{'name': 'Gemini 3.1 Pro', 'remaining': 88.0, 'resetsAt': time.time() + 3600}],
+                        'agy CLI',
+                        'ok',
+                    )
+                    APP.processEvents()
+                    self.assertFalse(card._actionable)
+                    self.assertTrue(action_lbl.isHidden())
+                finally:
+                    pet.close()
+                    APP.processEvents()
+
 
 if __name__ == '__main__':
     unittest.main()

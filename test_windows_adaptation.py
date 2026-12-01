@@ -155,6 +155,17 @@ class WindowsAntigravityAdapterTests(unittest.TestCase):
         if sys.platform != 'win32':
             self.assertFalse(probe.is_password())
 
+    def test_install_agy_cli_command_and_display_cross_platform(self):
+        win_cmd = ag.install_agy_cli_command('win32')
+        self.assertEqual(win_cmd[0].lower(), 'powershell.exe')
+        self.assertIn(ag.AGY_INSTALL_URL_WIN, win_cmd[-1])
+        self.assertIn(ag.AGY_INSTALL_URL_WIN, ag.install_agy_cli_display('win32'))
+
+        mac_cmd = ag.install_agy_cli_command('darwin')
+        self.assertEqual(mac_cmd[0], '/bin/bash')
+        self.assertIn(ag.AGY_INSTALL_URL_UNIX, mac_cmd[-1])
+        self.assertIn(ag.AGY_INSTALL_URL_UNIX, ag.install_agy_cli_display('darwin'))
+
 
 if __name__ == '__main__':
     unittest.main()

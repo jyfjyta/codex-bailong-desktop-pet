@@ -65,6 +65,21 @@ class ConnectionJob(QThread):
                 self.report.emit(check_connection(cancel=self.cancel))
         except Exception:self.report.emit(dict(summary='连接检查暂不可用，请稍后重试。'))
 
+class AgyInstallJob(QThread):
+    done=Signal(bool,object,str,object)
+    def __init__(self,bucket='gemini',parent=None):
+        super().__init__(parent);self.bucket=bucket
+    def run(self):
+        try:
+            from antigravity_adapter import install_agy_cli,read_antigravity_quota
+            ok,cli,msg=install_agy_cli()
+            quota=None
+            if ok and cli is not None:
+                quota=read_antigravity_quota(bucket=self.bucket,live=True,max_cache_age=0.0)
+            self.done.emit(ok,cli,msg,quota)
+        except Exception as error:
+            self.done.emit(False,None,f'安装过程发生异常：{error}',None)
+
 class LibraryJob(QThread):
     result=Signal(object);failed=Signal(str)
     def __init__(self,source,destination=None,parent=None):super().__init__(parent);self.source=source;self.destination=destination
@@ -94,7 +109,7 @@ class PathsJob(QThread):
 
 class SettingsDialog(QDialog):
     def __init__(self,pet,embedded=False,lazy=False):
-        super().__init__(pet,Qt.WindowType.Widget if embedded else Qt.WindowType.Dialog);self.pet=pet;self.embedded=embedded;self.fields={};self.job=None;self.connection_job=None
+        super().__init__(pet,Qt.WindowType.Widget if embedded else Qt.WindowType.Dialog);self.pet=pet;self.embedded=embedded;self.fields={};self.job=None;self.connection_job=None;self.ag_install_job=None;self._ag_installing=False
         self.field_tabs={};self.field_titles={};self.factors={};self._writing_widgets=True;self.draft=None;self.path_job=None
         if embedded:self.setWindowFlags(Qt.WindowType.Widget)
         self.setWindowTitle('白龙桌宠设置');self.resize(590,680)
@@ -214,8 +229,10 @@ class SettingsDialog(QDialog):
         self.ag_connection_button=QPushButton('检测 Antigravity 连接与额度');self.ag_connection_button.setProperty('role','primary');self.ag_connection_button.clicked.connect(self.check_ag_connection);ag_btns.addWidget(self.ag_connection_button,1)
         self.ag_open_button=QPushButton('打开 Antigravity');self.ag_open_button.clicked.connect(pet.open_assistant);ag_btns.addWidget(self.ag_open_button)
         ag_form.addRow(ag_btn_row)
-        self.ag_health_panel=CapabilityPanel();self.ag_health_panel.set_snapshot(pet.connection_health.snapshot());ag_form.addRow(self.ag_health_panel)
-        pet.connectionHealthChanged.connect(self.ag_health_panel.set_snapshot)
+        self.ag_health_panel=CapabilityPanel();ag_form.addRow(self.ag_health_panel)
+        self.ag_health_panel.cardClicked.connect(self._on_ag_health_card_clicked)
+        self._sync_ag_health_panel(pet.connection_health.snapshot())
+        pet.connectionHealthChanged.connect(self._sync_ag_health_panel)
         ag_ref_row=QWidget();ag_refs=QHBoxLayout(ag_ref_row);ag_refs.setContentsMargins(0,0,0,0);self.ag_refresh_buttons={}
         for key,title,slot in [('quota','刷新剩余额度',lambda:pet.refresh_quota(force=True)),('token','刷新本机 Token',pet.refresh_tokens)]:
             button=QPushButton(title);button.clicked.connect(slot);ag_refs.addWidget(button);self.ag_refresh_buttons[key]=(button,title)
@@ -478,7 +495,9 @@ class SettingsDialog(QDialog):
             label='Antigravity' if ag else 'Codex'
             if 'commentary' in self.fields:self.fields['commentary'].setText(f'显示 {label} 工作过程与回复摘要')
             if 'status_actions' in self.fields:self.fields['status_actions'].setText(f'人物响应 {label} 状态')
-            if ag:self._refresh_ag_hooks_ui()
+            if ag:
+                self._refresh_ag_hooks_ui()
+                if hasattr(self,'ag_health_panel'):self._sync_ag_health_panel(self.pet.connection_health.snapshot())
     def _refresh_ag_hooks_ui(self):
         if not hasattr(self,'ag_hooks_button'):return
         try:
@@ -611,6 +630,76 @@ class SettingsDialog(QDialog):
         try:atomic_json(path,report);note='\n\n报告已保存：'+str(path)
         except OSError:note='\n\n报告文件保存失败；检测结果仍可查看。'
         self.connection_text.setPlainText(report.get('summary','检查完成')+note)
+    def _sync_ag_health_panel(self,snapshot):
+        if not hasattr(self,'ag_health_panel'):return
+        self.ag_health_panel.set_snapshot(snapshot)
+        q_state=(snapshot or {}).get('capabilities',{}).get('quota',{}).get('state','unknown')
+        if self._ag_installing:
+            self.ag_health_panel.set_card_action('quota','正在安装官方 agy CLI，请稍等…')
+        elif q_state!='available':
+            try:
+                from antigravity_adapter import find_agy_cli
+                cli=find_agy_cli()
+            except Exception:cli=None
+            self.ag_health_panel.set_card_action('quota','点击打开 agy 完成首次登录 ↗' if cli is not None else '点击一键安装官方 agy CLI ↗')
+        else:
+            self.ag_health_panel.set_card_action('quota',None)
+    def _on_ag_health_card_clicked(self,key):
+        if key=='quota':self.install_or_login_agy_cli()
+    def install_or_login_agy_cli(self):
+        if self._ag_installing or (self.ag_install_job and self.ag_install_job.isRunning()):
+            self.status.setText('正在后台安装官方 agy CLI，请稍等…');return
+        from antigravity_adapter import find_agy_cli,install_agy_cli_display,launch_agy_login_terminal
+        cli=find_agy_cli()
+        if cli is not None:
+            launched=launch_agy_login_terminal(cli)
+            msg=('已打开终端运行官方 agy CLI，请按提示完成首次 Google 登录，完成后回到此处点击“刷新剩余额度”即可显示实时百分比。'
+                 if launched else f'已检测到官方 agy CLI（{cli}），请打开终端运行 agy 完成首次登录，完成后点击“刷新剩余额度”。')
+            self.status.setText(msg)
+            if hasattr(self,'ag_connection_text'):self.ag_connection_text.setPlainText(msg)
+            return
+        cmd_text=install_agy_cli_display()
+        reply=QMessageBox.question(
+            self,'一键安装官方 agy CLI',
+            f'检测到本机尚未安装官方 Antigravity CLI（agy），安装后即可实时同步账户剩余额度百分比。\n\n将执行官方安装命令：\n{cmd_text}\n\n是否立即开始后台安装？',
+            QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.Yes,
+        )
+        if reply!=QMessageBox.StandardButton.Yes:return
+        self._ag_installing=True
+        self.status.setText('正在后台安装官方 agy CLI（可能需要 10~60 秒）…')
+        if hasattr(self,'ag_connection_text'):
+            self.ag_connection_text.setPlainText(f'正在后台运行官方安装命令：\n{cmd_text}\n\n安装完成后会自动尝试读取剩余额度，无需关闭此窗口…')
+        if hasattr(self,'ag_health_panel'):
+            self.ag_health_panel.set_card_action('quota','正在安装官方 agy CLI，请稍等…')
+        bucket=self.pet.settings.get('antigravity_quota_bucket','gemini')
+        self.ag_install_job=AgyInstallJob(bucket=bucket,parent=self)
+        self.ag_install_job.done.connect(self._on_ag_install_done)
+        self.ag_install_job.start()
+    def _on_ag_install_done(self,ok,cli_path,message,quota_result):
+        self._ag_installing=False
+        from antigravity_adapter import launch_agy_login_terminal
+        if ok:
+            windows,source,code=quota_result if isinstance(quota_result,tuple) and len(quota_result)==3 else ([],None,None)
+            known=any(isinstance(w.get('remaining'),(int,float)) for w in (windows or []))
+            if known:
+                if self.pet.linkage_provider()=='antigravity':
+                    self.pet.ag_quota_ready(windows,source or 'agy CLI',code or 'ok')
+                self.status.setText('官方 agy CLI 安装成功，已实时同步账户剩余额度！')
+                if hasattr(self,'ag_connection_text'):
+                    self.ag_connection_text.setPlainText(message+'\n已成功读取实时账户剩余额度，状态已恢复正常！')
+                self.check_ag_connection()
+                return
+            launched=launch_agy_login_terminal(cli_path)
+            tip=('已自动打开终端运行 agy，请按提示完成首次 Google 登录，完成后回到此处点击“刷新剩余额度”即可显示实时百分比。'
+                 if launched else f'请打开终端运行 {cli_path or "agy"} 完成首次 Google 登录，完成后点击“刷新剩余额度”。')
+            self.status.setText('官方 agy CLI 安装成功！请在终端完成首次登录。')
+            if hasattr(self,'ag_connection_text'):
+                self.ag_connection_text.setPlainText(message+'\n'+tip)
+        else:
+            self.status.setText('官方 agy CLI 安装未完成，请查看下方详情。')
+            if hasattr(self,'ag_connection_text'):
+                self.ag_connection_text.setPlainText(message)
+        self._sync_ag_health_panel(self.pet.connection_health.snapshot())
     def check_ag_connection(self):
         if self.connection_job and self.connection_job.isRunning():return
         self.ag_connection_button.setEnabled(False);self.ag_connection_text.setPlainText('正在通过官方 agy CLI 与本地日志检查 Antigravity 连接及剩余额度…')

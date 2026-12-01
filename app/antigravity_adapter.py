@@ -75,10 +75,12 @@ def find_agy_cli() -> Path | None:
         pf = Path(os.environ.get('ProgramFiles', r'C:\Program Files'))
         candidates = [
             local / 'agy' / 'bin' / 'agy.exe',
+            local / 'agy' / 'bin' / 'agy.cmd',
             Path.home() / '.local' / 'bin' / 'agy.exe',
+            local / 'Programs' / 'Antigravity' / 'bin' / 'agy.exe',
             pf / 'Antigravity' / 'agy.exe',
         ]
-        which = shutil.which('agy.exe') or shutil.which('agy')
+        which = shutil.which('agy.exe') or shutil.which('agy.cmd') or shutil.which('agy')
     else:
         candidates = [
             Path.home() / '.local' / 'bin' / 'agy',
@@ -127,6 +129,103 @@ def _system_proxy_env() -> dict[str, str]:
     env.setdefault('NO_PROXY', 'localhost,127.0.0.1,::1')
     env.setdefault('no_proxy', 'localhost,127.0.0.1,::1')
     return env
+
+
+AGY_INSTALL_URL_WIN = 'https://antigravity.google/cli/install.ps1'
+AGY_INSTALL_URL_UNIX = 'https://antigravity.google/cli/install.sh'
+
+
+def install_agy_cli_display(platform_name: str | None = None) -> str:
+    """Human-readable official Google Antigravity CLI install command."""
+    plat = platform_name or sys.platform
+    if plat == 'win32':
+        return f'irm {AGY_INSTALL_URL_WIN} | iex'
+    return f'curl -fsSL {AGY_INSTALL_URL_UNIX} | bash'
+
+
+def install_agy_cli_command(platform_name: str | None = None) -> list[str]:
+    """Subprocess argv to run the official Google Antigravity CLI installer."""
+    plat = platform_name or sys.platform
+    if plat == 'win32':
+        ps_cmd = (
+            "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; "
+            f"irm '{AGY_INSTALL_URL_WIN}' | iex"
+        )
+        return ['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ps_cmd]
+    return ['/bin/bash', '-lc', f'curl -fsSL {AGY_INSTALL_URL_UNIX} | bash']
+
+
+def install_agy_cli(timeout: float = 180.0) -> tuple[bool, Path | None, str]:
+    """Download and install the official Google Antigravity CLI (`agy`) via Google's official installer."""
+    existing = find_agy_cli()
+    if existing is not None:
+        return True, existing, f'已检测到官方 agy CLI：{existing}'
+
+    cmd = install_agy_cli_command()
+    kwargs: dict = {
+        'env': _system_proxy_env(),
+        'stdout': subprocess.PIPE,
+        'stderr': subprocess.PIPE,
+        'text': True,
+        'encoding': 'utf-8',
+        'errors': 'replace',
+        'timeout': max(30.0, float(timeout)),
+    }
+    if sys.platform == 'win32':
+        kwargs['creationflags'] = getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000)
+
+    try:
+        proc = subprocess.run(cmd, **kwargs)
+    except subprocess.TimeoutExpired:
+        return False, None, f'安装超时，请检查网络或代理后在终端手动运行：{install_agy_cli_display()}'
+    except OSError as exc:
+        return False, None, f'无法启动安装程序（{exc}），请在终端手动运行：{install_agy_cli_display()}'
+
+    cli = find_agy_cli()
+    if cli is not None:
+        return True, cli, f'官方 agy CLI 安装成功：{cli}'
+
+    err_tail = ((proc.stderr or '') + '\n' + (proc.stdout or '')).strip()
+    lines = [ln.strip() for ln in err_tail.splitlines() if ln.strip()]
+    detail = lines[-1][:180] if lines else f'退出码 {proc.returncode}'
+    return (
+        False,
+        None,
+        f'官方 agy CLI 安装未完成（{detail}）。请检查网络/代理后在终端手动运行：{install_agy_cli_display()}',
+    )
+
+
+def launch_agy_login_terminal(cli: Path | None = None) -> bool:
+    """Open a visible OS terminal running `agy` so the user can complete first-time Google OAuth login."""
+    target = cli or find_agy_cli()
+    if target is None:
+        return False
+    try:
+        if sys.platform == 'win32':
+            escaped = str(target).replace("'", "''")
+            ps_script = (
+                f"Write-Host '请在下方完成 Antigravity (agy) 首次登录，完成后关闭此窗口并回到白龙点击“刷新剩余额度”。' -ForegroundColor Cyan; "
+                f"& '{escaped}'"
+            )
+            subprocess.Popen(
+                ['powershell.exe', '-NoExit', '-NoProfile', '-Command', ps_script],
+                env=_system_proxy_env(),
+                creationflags=getattr(subprocess, 'CREATE_NEW_CONSOLE', 0x00000010),
+            )
+            return True
+        if sys.platform == 'darwin':
+            escaped = str(target).replace('\\', '\\\\').replace('"', '\\"')
+            apple = (
+                'tell application "Terminal"\n'
+                '  activate\n'
+                f'  do script "\\"{escaped}\\""\n'
+                'end tell'
+            )
+            subprocess.Popen(['/usr/bin/osascript', '-e', apple], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True
+        return False
+    except OSError:
+        return False
 
 
 def _win_statusline_capture_ps1(out_file: Path) -> str:
@@ -872,6 +971,8 @@ def read_antigravity_quota(
     if latest_reset is not None:
         return [{'name': '配额冷却', 'remaining': 0.0, 'resetsAt': latest_reset}], 'Antigravity', 'ag_rate_limited'
 
+    if find_agy_cli() is not None:
+        return [], 'Antigravity CLI', 'ag_cli_login'
     return [], 'Antigravity 桌面端', 'ag_desktop_only'
 
 
