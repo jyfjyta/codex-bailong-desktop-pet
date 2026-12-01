@@ -30,12 +30,12 @@ class TypingCompanionTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def test_defaults_and_normalization(self) -> None:
-        self.assertIs(DEFAULTS['typing_companion'], False)
+        self.assertIs(DEFAULTS['typing_companion'], True)
         self.assertIs(DEFAULTS['tc_key_bubbles'], True)
         self.assertIs(DEFAULTS['tc_privacy_guard'], True)
         self.assertIs(DEFAULTS['tc_codex_autotype'], True)
-        cfg = normalized({'typing_companion': True, 'tc_key_bubbles': 'bad'})
-        self.assertIs(cfg['typing_companion'], True)
+        cfg = normalized({'typing_companion': False, 'tc_key_bubbles': 'bad'})
+        self.assertIs(cfg['typing_companion'], False)
         self.assertIs(cfg['tc_key_bubbles'], True)
 
     def test_compact_tilted_180_keyboard_and_keycodes(self) -> None:
@@ -71,17 +71,18 @@ class TypingCompanionTests(unittest.TestCase):
         for key in TypingCompanionRenderer.SPRITE_NAMES:
             self.assertFalse(sprites[key].isNull(), f'missing v7 sprite {key}')
 
-        # 1) Mouse gliding visibly moves left_paw across mouse pad AND global eyes follow cursor!
+        # 1) Mouse gliding visibly moves left_paw 180°-mirrored across mouse pad (facing user: top-left -> bottom-right!)
         r.reset_transient(1.0)
         r.on_mouse_move(0.10, 0.20, 1.0)
         r.on_cursor_vector(-300.0, -150.0, 1.0)
         for i in range(25):
             r.step(1.0 + (i + 1) * 0.016, 0.016)
-        lx_left = r.left_paw.x
+        lx_topleft, ly_topleft = r.left_paw.x, r.left_paw.y
         r.on_mouse_move(0.95, 0.85, 1.6)
         for i in range(25):
             r.step(1.6 + (i + 1) * 0.016, 0.016)
-        self.assertGreater(r.left_paw.x - lx_left, 10.0)
+        self.assertGreater(lx_topleft - r.left_paw.x, 10.0)
+        self.assertGreater(ly_topleft - r.left_paw.y, 4.0)
 
         # 2) Pressing keys moves paws directly onto the REAL key regions (Enter & Esc) while face stays calm!
         t2 = 2.5
@@ -363,7 +364,9 @@ class TypingCompanionTests(unittest.TestCase):
                 self.assertIn('command_typing_companion', names)
                 self.assertEqual(names.index('command_typing_companion'), names.index('command_walk') + 1)
 
-                pet.apply_settings({'scale': 0.8})
+                # Default fresh launch starts directly in Typing Companion mode!
+                self.assertTrue(pet.is_typing_companion())
+                pet.apply_settings({'typing_companion': False, 'scale': 0.8})
                 screen = QApplication.primaryScreen()
                 phys = screen.geometry()
                 parked_x = phys.right() - pet.width() - 11

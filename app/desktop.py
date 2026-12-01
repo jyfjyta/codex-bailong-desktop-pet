@@ -183,7 +183,7 @@ class DesktopPet(EnhancedPet):
         return checked(self.asset_root,name)
 
     def is_typing_companion(self):
-        return bool(getattr(self,'settings',{}).get('typing_companion',False))
+        return bool(getattr(self,'settings',{}).get('typing_companion',True))
 
     def ensure_typing_companion(self):
         if self.typing_companion is None:
@@ -1079,7 +1079,7 @@ class DesktopPet(EnhancedPet):
         action=menu.addAction(labels[command]);action.setObjectName('command_'+command)
         key={'character':'character_visible','pin':'on_top','lock':'no_move','through':'mouse_through','bubble':'bubble','detach':'panel_detached','fullscreen':'video_fullscreen_yield',
              'typing_companion':'typing_companion','tc_bubbles':'tc_key_bubbles','tc_privacy':'tc_privacy_guard','tc_autotype':'tc_codex_autotype'}.get(command)
-        if key:action.setCheckable(True);action.setChecked(self.settings.get(key,True if key!='typing_companion' else False))
+        if key:action.setCheckable(True);action.setChecked(self.settings.get(key,True))
         if command.startswith('mode_'):action.setCheckable(True);action.setChecked(self.bubble.bubble_mode==command[5:])
         if command=='walk':action.setEnabled(not self.settings['no_move'] and not self.is_typing_companion())
         action.triggered.connect(lambda value=False,c=command:QTimer.singleShot(0,self,lambda:self.execute_command(c,value)))

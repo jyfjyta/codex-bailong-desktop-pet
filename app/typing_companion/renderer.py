@@ -1412,8 +1412,8 @@ class TypingCompanionRenderer:
                 shift_target = norm_k * 11.5
                 reach_lean = norm_k * 0.064
             else:
-                shift_target = (self.mouse_nx - 0.5) * 5.0
-                reach_lean = (self.mouse_nx - 0.5) * 0.022
+                shift_target = (0.5 - self.mouse_nx) * 5.0
+                reach_lean = (0.5 - self.mouse_nx) * 0.022
             breath_amp = 0.85 + self.sleep_amount * 0.65
             bob_target = math.sin(self.breath_phase) * breath_amp + v_bob
             lean_target = (self.pet_dir_x * 0.028 if max(self.pet_energy, self.cheek_energy) > 0.22 else reach_lean) + v_lean
@@ -1466,8 +1466,10 @@ class TypingCompanionRenderer:
         self.particles = [pt for pt in self.particles if pt.life > 0.0]
 
     def _mouse_local_pos(self) -> tuple[float, float]:
-        mx = self.deck.MOUSE_LOCAL_X + (self.mouse_nx - 0.5) * 18.0
-        my = self.deck.MOUSE_LOCAL_Y + (self.mouse_ny - 0.5) * 12.0
+        # Bailong sits facing the user (180° rotated desk): user moving top-left (0, 0)
+        # moves her mouse and paw toward bottom-right (+X, +Y) on screen.
+        mx = self.deck.MOUSE_LOCAL_X + (0.5 - self.mouse_nx) * 18.0
+        my = self.deck.MOUSE_LOCAL_Y + (0.5 - self.mouse_ny) * 12.0
         return mx, my
 
     def _mouse_world_pos(self) -> tuple[float, float]:

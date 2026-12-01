@@ -16,7 +16,7 @@ DEFAULTS=dict(schema=2,scale=1.0,playback_speed=1.0,action_gap=2.0,
     talk_lines=['忙完记得休息一下。','我在这里陪着你。','今天也一起把小事做好吧。'],
     facing=1,character='builtin',character_preferences={},chat_follow=False,
     linkage_provider='codex',antigravity_quota_bucket='gemini',
-    typing_companion=False,tc_key_bubbles=True,tc_privacy_guard=True,tc_codex_autotype=True)
+    typing_companion=True,tc_key_bubbles=True,tc_privacy_guard=True,tc_codex_autotype=True)
 
 def atomic_json(path,value):
     path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
