@@ -27,3 +27,10 @@
 - 默认本地验证与实装，明确发布时才打包。程序小包必须校验素材ID及全体SHA，保留完整包回退；高清资源独立预发布，不占稳定Latest。
 - 解码器取消不得在GUI线程join，队列按实例隔离；帧时钟使用高精度perf_counter，不与业务monotonic绝对值混算。保留原动作尾部与完成优先级。
 - 动画放Release，资源发布工作流仅手动触发；只允许已验证的公开基包和内容哈希匹配的输入，不能发布半包。
+
+## 二开版发版与更新规范
+
+- 每次代码更改并准备发版时，必须先递增 `app/version.py` 中的版本号（第三段满十进位，例如 `1.0.3` → `1.0.4` → `1.0.9` → `1.1.0`），确保应用内「检查更新」能够准确识别新版本。
+- 同步更新 `.github/workflows/release-build.yml` 中的默认 `tag`、`release_version` 与 `release-notes.md` 当期变更说明，再推送 `main` 并触发双端构建，保证每次 Release 产出完整 5 件套（`bailong-desktop-pet-<ver>-macos-arm64.dmg`、`.dmg.sha256`、`bailong-desktop-pet-<ver>-windows-x64.zip`、`.zip.sha256`、`SHA256SUMS.txt`）。
+- 应用内软件更新源（`app/app_updates.py` 中的 `REPOSITORY`）固定指向 `jyfjyta/codex-bailong-desktop-pet`；经典全尺寸白龙动画包（`MATERIAL_REPOSITORY`）继续保留指向原作者 `Wunsch2048/codex-bailong-desktop-pet`。
+- 严禁将个人或本地代码签名证书标识写入或提交到 Git 仓库。
