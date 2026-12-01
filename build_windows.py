@@ -27,7 +27,8 @@ sys.path.insert(0, str(ROOT / 'app'))
 from version import VERSION
 
 APP_NAME = 'BailongEnhanced'
-DEFAULT_RELEASE_TAG = f'{VERSION}-2'
+PACKAGE_NAME = 'bailong-desktop-pet'
+DEFAULT_RELEASE_TAG = VERSION
 
 DATA_DIRS = (
     'app/fonts',
@@ -126,8 +127,8 @@ def build(release_version: str | None = None, make_zip: bool = True) -> Path:
     if not make_zip:
         return bundle
 
-    archive = dist / f'{APP_NAME}-{rel_ver}-windows-x64.zip'
-    top_dir = f'{APP_NAME}-{rel_ver}-windows-x64'
+    archive = dist / f'{PACKAGE_NAME}-{rel_ver}-windows-x64.zip'
+    top_dir = f'{PACKAGE_NAME}-{rel_ver}-windows-x64'
     with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         for path in sorted(bundle.rglob('*')):
             if path.is_file():

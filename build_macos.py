@@ -12,8 +12,7 @@ from desktop_services import all_items
 from sustained_assets import seam_items
 from platform_paths import BUNDLE_ID
 NAME='小白龙'
-# Community macOS release number on top of the upstream version; bump the suffix per macOS release.
-MAC_VERSION=f'{VERSION}-mac.2'
+PACKAGE_NAME='bailong-desktop-pet'
 # Data the frozen app reads below platform_paths.app_root() (Contents/Resources).
 DATA=['app/fonts','app/sounds','app/branding','app/licenses','app/typing_companion/assets','app/material_catalog.json','app/book_catalog.json']
 
@@ -58,12 +57,12 @@ def materials():
             raise SystemExit(f'没有可内置的动画：{name}。先在设置中下载，或运行 build_materials.py。')
     return hd,names
 
-def disk_image(bundle,work,dist):
+def disk_image(bundle,work,dist,release_version=VERSION):
     """Compressed read-only image with the app and an Applications link; the app keeps its signature."""
     stage=work/'dmg';stage.mkdir()
     subprocess.run(['ditto',str(bundle),str(stage/bundle.name)],check=True)
     (stage/'Applications').symlink_to('/Applications')
-    image=dist/f'BailongEnhanced-{MAC_VERSION}-macos-{platform.machine()}.dmg'
+    image=dist/f'{PACKAGE_NAME}-{release_version}-macos-{platform.machine()}.dmg'
     subprocess.run(['hdiutil','create','-volname',NAME,'-srcfolder',str(stage),'-fs','HFS+','-format','UDZO',str(image)],check=True)
     subprocess.run(['hdiutil','verify',str(image)],check=True)
     h=hashlib.sha256()
@@ -74,9 +73,10 @@ def disk_image(bundle,work,dist):
     print(f'已生成 {image}')
     return image
 
-def build(cards_only=False,dmg=False,sign_identity=None):
+def build(cards_only=False,dmg=False,sign_identity=None,release_version=None):
     """Bundle the light set, or nothing with cards_only: animations are then downloaded in settings, as with the Windows card-only package."""
     if sys.platform!='darwin':raise SystemExit('只能在 macOS 上构建 .app')
+    rel_ver=(release_version or os.environ.get('BAILONG_RELEASE_VERSION') or VERSION).strip()
     identity=(sign_identity or os.environ.get('BAILONG_CODESIGN_IDENTITY') or '-').strip() or '-'
     root,names=(None,[]) if cards_only else materials()
     stamp=time.strftime('%Y%m%d-%H%M%S');work=fresh('build',stamp);dist=fresh('release',stamp)
@@ -99,7 +99,7 @@ def build(cards_only=False,dmg=False,sign_identity=None):
     subprocess.run(args,cwd=ROOT,check=True)
     bundle=dist/f'{NAME}.app';info=bundle/'Contents/Info.plist'
     with info.open('rb') as f:plist=plistlib.load(f)
-    plist.update(CFBundleName=NAME,CFBundleDisplayName=NAME,CFBundleShortVersionString=MAC_VERSION,CFBundleVersion=VERSION,
+    plist.update(CFBundleName=NAME,CFBundleDisplayName=NAME,CFBundleShortVersionString=rel_ver,CFBundleVersion=VERSION,
                  LSUIElement=True,NSHighResolutionCapable=True,LSMinimumSystemVersion='12.0')
     with info.open('wb') as f:plistlib.dump(plist,f)
     # Editing Info.plist breaks PyInstaller's ad-hoc signature; arm64 needs a valid signature to launch.
@@ -108,7 +108,7 @@ def build(cards_only=False,dmg=False,sign_identity=None):
     subprocess.run(['codesign','--verify','--deep','--strict',str(bundle)],check=True)
     sign_desc='ad-hoc 签名，未公证' if identity=='-' else f'证书签名（{identity}）'
     print(f'已构建 {bundle}（{"仅卡片，动画可在设置中下载" if cards_only else "已内置动画"}；{sign_desc}）')
-    if dmg:disk_image(bundle,work,dist)
+    if dmg:disk_image(bundle,work,dist,release_version=rel_ver)
     return bundle
 
 if __name__=='__main__':
@@ -116,5 +116,6 @@ if __name__=='__main__':
     parser.add_argument('--cards-only',action='store_true',help='不内置动画；启动后在 设置 → 角色与素材 中下载轻量或高清动画')
     parser.add_argument('--dmg',action='store_true',help='同时生成可拖入“应用程序”的 .dmg 及其 SHA-256')
     parser.add_argument('--sign',default=None,help='macOS 代码签名证书名或 SHA-1（默认读取 BAILONG_CODESIGN_IDENTITY，否则 ad-hoc）')
+    parser.add_argument('--release-version',default=None,help='发布版本号（默认读取 BAILONG_RELEASE_VERSION 或 VERSION）')
     options=parser.parse_args()
-    build(options.cards_only,options.dmg,options.sign)
+    build(options.cards_only,options.dmg,options.sign,options.release_version)

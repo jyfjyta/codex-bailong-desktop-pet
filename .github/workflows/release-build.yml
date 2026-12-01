@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to create or update (e.g. v1.0.1-2)'
+        description: 'Release tag to create or update (e.g. v1.0.2)'
         required: true
-        default: 'v1.0.1-2'
+        default: 'v1.0.2'
       release_version:
-        description: 'Artifact version label (e.g. 1.0.1-2)'
+        description: 'Artifact version label (e.g. 1.0.2)'
         required: true
-        default: '1.0.1-2'
+        default: '1.0.2'
 
 permissions:
   contents: write
@@ -31,7 +31,7 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-enhanced.txt
       - run: python -m pip install -r requirements-enhanced.txt
-      - run: python -m unittest test_windows_adaptation test_antigravity_linkage test_typing_companion test_release_version
+      - run: python -m unittest test_windows_adaptation test_antigravity_linkage test_typing_companion test_release_version app.test_shortcuts_startup
       - run: python build_windows.py --release-version "${{ inputs.release_version }}"
       - name: Verify Windows ZIP SHA-256
         shell: pwsh
@@ -55,6 +55,7 @@ jobs:
     env:
       QT_QPA_PLATFORM: offscreen
       PYTHONPATH: app
+      BAILONG_RELEASE_VERSION: ${{ inputs.release_version }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -63,8 +64,8 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-enhanced.txt
       - run: python -m pip install -r requirements-enhanced.txt
-      - run: python -m unittest test_antigravity_linkage test_typing_companion test_windows_adaptation test_release_version
-      - run: python build_macos.py --cards-only --dmg
+      - run: python -m unittest test_antigravity_linkage test_typing_companion test_windows_adaptation test_release_version app.test_shortcuts_startup
+      - run: python build_macos.py --cards-only --dmg --release-version "${{ inputs.release_version }}"
       - run: codesign --verify --deep --strict --verbose=2 release/macos-*/*.app
       - run: cd release/macos-* && shasum -a 256 -c *.dmg.sha256
       - uses: actions/upload-artifact@v4
@@ -111,14 +112,16 @@ jobs:
 
           ## 双端正式版亮点（macOS Apple Silicon + Windows 10/11 x64）
 
-          ### 1. Live2D Q版打字伴侣（已内置全部 47 个静态资源，开箱即用）
+          ### 1. Live2D Q版打字伴侣（已内置全部 48 个静态资源，开箱即用）
           - 180° 65% 机械键盘与鼠标垫实时同步真实按键与屏幕光标（纯被动监听，不记录按键内容）。
-          - 丰富互动：摸头开心笑眼、**单击不重复随机切换 5 种俏皮表情**（委屈泪目 / Wink / 傲娇得意 / 开心大笑 / 星星眼）、狂按退格 7 次 / 快速拖拽晃动 / 连续敲击 18+ 键停手 0.9 秒（50% 概率）触发奶凶生气、输密码自动捂眼防窥、AI 任务完成冒星星眼、闲置打瞌睡。
+          - **全新 Q 版原创拖拽与物理摆荡**：提起时平滑切入「护食死抱迷你键盘」全身立绘，60fps 真欠阻尼钟摆惯性摆荡（急停自然回荡），快速反复急晃触发龙角上方 3D 晕眩小星星，松手桌角扬起落地灰尘。
+          - **屏幕边缘磁吸偷看（参考 KuroCat）**：拖至屏幕最左/最右外边缘实时预览并磁吸贴边（多屏交界不误吸），桌板自动隐去，侧头探出并双爪扒边追踪鼠标，悬停再探头、摸头/单击正常互动、向内拉出立即恢复敲键盘。
+          - **丰富表情与微动细节**：摸头开心笑眼 + 摸脸眨眼渐进腮红、单击不重复随机切换 5 种俏皮表情、狂按退格 7 次 / 连续敲击 18+ 键停手 0.9 秒（50% 概率）触发奶凶生气、输密码自动捂眼防窥、AI 任务完成冒星星眼、闲置歪头/打盹小剧场与 4 档智能节能帧率。
 
-          ### 2. Codex ↔ Antigravity 双源联动 + `agy` CLI 实时 4 项额度同步
+          ### 2. Codex ↔ Antigravity / Gemini 双源联动 + `agy` CLI 实时 4 项额度同步
           - 设置页顶部一键切换 **Codex** 与 **Antigravity Desktop**；
-          - 接入 Antigravity 本机日志与官方 Hooks（带 2.5 秒防抖与后台运行任务追踪，彻底解决思考/执行中误报已完成或卡在执行中的问题）；
-          - 后台静默调用官方 `agy` CLI `statusLine` 获取真实 4 项剩余百分比（Gemini 5小时/一周 + Claude & GPT 5小时/一周，不发对话不扣 Token）。
+          - **地球快捷功能键智能联动**：切换为 Antigravity / Gemini 额度后，地球图标提示自动变为「Gemini 网页」，点击直接打开 Gemini（`https://gemini.google.com/app?pli=1`）；切回 Codex 保持打开 ChatGPT，自定义网页优先保留。
+          - 接入 Antigravity 本机日志与官方 Hooks（带 2.5 秒防抖与后台运行任务追踪）+ 后台静默获取真实 4 项剩余额度百分比。
 
           ---
 
