@@ -50,7 +50,7 @@ class InteractionTests(unittest.TestCase):
         self.tmp.cleanup()
     def settings(self):
         self.pet.open_settings();settle(self.pet)
-        for index in range(6):self.pet.settings_dialog.build_page(index)
+        for index in range(7):self.pet.settings_dialog.build_page(index)
         return self.pet.settings_dialog
     def chat(self):
         self.pet.open_chat();settle(self.pet);return self.pet.chat_window
@@ -90,8 +90,8 @@ class InteractionTests(unittest.TestCase):
         self.assertEqual(s.mode.currentData(),'mini');self.assertTrue(s.startup.isChecked());self.startup.assert_not_called()
     def test_setting_categories_keep_startup_response_and_chat_together(self):
         s=self.settings()
-        self.assertEqual([s.tabs.tabText(i) for i in range(s.tabs.count())],['面板','人物','Codex','素材','闲聊','维护'])
-        for key,tab in [('bubble_mode',0),('panel_detached',0),('scale',1),('drag_physics',1),('startup',2),('codex_startup',2),('codex_exit',2),('commentary',2),('status_actions',2),('self_talk',4),('talk_lines',4),('update_checks',5)]:
+        self.assertEqual([s.tabs.tabText(i) for i in range(s.tabs.count())],['面板','人物','打字','Codex','素材','闲聊','维护'])
+        for key,tab in [('bubble_mode',0),('panel_detached',0),('scale',1),('drag_physics',1),('typing_companion',2),('tc_skin',2),('tc_trigger_expressions',2),('startup',3),('codex_startup',3),('codex_exit',3),('commentary',3),('status_actions',3),('self_talk',5),('talk_lines',5),('update_checks',6)]:
             self.assertEqual(s.field_tabs[key],tab,key)
         s.fields['self_talk'].setChecked(True);s.lines.setPlainText('保留的台词草稿')
         s.tabs.setCurrentIndex(1);s.defaults_button.click()

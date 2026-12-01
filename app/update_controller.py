@@ -1,9 +1,9 @@
 """One background update operation, explicit installation, and silent periodic checks."""
 import sys,threading,time
 from PySide6.QtCore import QObject,QThread,QTimer,Signal
-# Public releases are Windows packages; a macOS build must never fetch or run them.
-UNSUPPORTED=sys.platform=='darwin'
-MAC_MESSAGE='macOS 测试版暂不提供应用内更新：请在源码仓库拉取更新后重新运行或构建。'
+# Dual-platform updates enabled (Windows portable ZIP/EXE & macOS DMG via jyfjyta fork).
+UNSUPPORTED=False
+MAC_MESSAGE='macOS 版支持检查与下载新版 DMG 镜像。'
 from app_updates import check_release,stage_installer,version_tuple,prune_completed,UpdateError,UpdateCancelled,NoRelease,ensure_checksum
 
 class UpdateJob(QThread):
@@ -108,7 +108,10 @@ class UpdateController(QObject):
         job=self.job;self.job=None
         if job:job.deleteLater()
         self.changed.emit(self.snapshot());self.idle.emit()
-    def installing(self):self.publish(phase='installing',message='安装器已启动，将关闭桌宠并完成升级')
+    def installing(self):
+        is_dmg=self.release is not None and getattr(self.release,'kind','')=='dmg'
+        msg='已打开新版 DMG 安装镜像，请将「小白龙.app」拖入应用程序覆盖（设置与数据保留）' if is_dmg else '安装器已启动，将关闭桌宠并完成升级'
+        self.publish(phase='installing',message=msg)
     def install_failed(self,message):self.install_requested=False;self.publish(phase='error',message=message)
     def animation_applied(self,ready):
         self.current=max((self.program_version,ready['release'].version),key=version_tuple);self.install_requested=False

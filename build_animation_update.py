@@ -4,7 +4,7 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parent
 sys.path.insert(0,str(ROOT/'app'))
 from animation_updates import validate_catalog
-from app_updates import version_tuple
+from app_updates import MATERIAL_REPOSITORY,version_tuple
 from material_store import checked,hash_file
 
 def verify_combined(destination,catalog,version):
@@ -28,7 +28,7 @@ def package(catalog_path,light_source,hd_source,destination,version,minimum):
                 file=checked(source,record['path'])
                 if file.stat().st_size!=record['bytes'] or hash_file(file)!=record['sha256']:raise ValueError('动画源文件校验失败：'+record['path'])
                 archive.write(file,record['path'])
-        spec.update(url=f'https://github.com/Wunsch2048/codex-bailong-desktop-pet/releases/download/v{version}/{name}',archiveBytes=path.stat().st_size,archiveSha256=hash_file(path))
+        spec.update(url=f'https://github.com/{MATERIAL_REPOSITORY}/releases/download/v{version}/{name}',archiveBytes=path.stat().st_size,archiveSha256=hash_file(path))
         outputs.append(path)
     validate_catalog(catalog,version);verify_combined(destination,catalog,version)
     data=dict(schema=1,kind='animation',version=version,minimumProgramVersion=minimum,catalog=catalog)

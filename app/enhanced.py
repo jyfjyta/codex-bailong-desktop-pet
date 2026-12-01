@@ -15,6 +15,10 @@ if __name__=='__main__' and '--watch-codex' in sys.argv:
     from codex_startup import main as watch_codex
     raise SystemExit(watch_codex())
 
+from bundled_tls import check_startup as check_bundled_tls
+if __name__=='__main__' and not check_bundled_tls():
+    raise SystemExit(1)
+
 from PySide6.QtCore import Qt, QThread, Signal, QTimer, QPoint, QRectF, QUrl
 from PySide6.QtGui import QIcon, QPainter, QPixmap, QCursor, QFontDatabase, QFont, QDesktopServices
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QProgressBar, QLabel

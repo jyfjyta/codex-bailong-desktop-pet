@@ -337,18 +337,20 @@ class DualProviderUiTests(unittest.TestCase):
                     pet.open_settings()
                     APP.processEvents()
                     s = pet.settings_dialog
-                    s.build_page(2)
+                    s.build_page(3)
                     APP.processEvents()
 
+                    self.assertIsNone(s.tabs._header)
+                    self.assertEqual(s.tabs.tabText(2), '打字')
                     self.assertEqual(pet.linkage_provider(), 'codex')
-                    self.assertEqual(s.tabs.tabText(2), 'Codex')
+                    self.assertEqual(s.tabs.tabText(3), 'Codex')
                     self.assertEqual(pet.bubble.provider, 'codex')
                     btn = pet.bubble._editor_provider_button
                     self.assertIsNotNone(btn)
                     self.assertEqual(btn.objectName(), 'open_codex')
                     self.assertEqual(btn.text(), 'Codex')
 
-                    # Switch to Antigravity via the top switcher bar
+                    # Switch to Antigravity via the switcher inside page 3
                     ag_idx = s.provider_switch.findData('antigravity')
                     self.assertGreaterEqual(ag_idx, 0)
                     s.provider_switch.setCurrentIndex(ag_idx, False)
@@ -356,9 +358,9 @@ class DualProviderUiTests(unittest.TestCase):
 
                     self.assertEqual(pet.linkage_provider(), 'antigravity')
                     self.assertEqual(pet.bubble.provider, 'antigravity')
-                    self.assertEqual(s.tabs.tabText(2), 'Antigravity')
+                    self.assertEqual(s.tabs.tabText(3), 'Antigravity')
                     self.assertEqual(pet.bubble._editor_provider_button.text(), 'Antigravity')
-                    s.tabs.setCurrentIndex(2)
+                    s.tabs.setCurrentIndex(3)
                     APP.processEvents()
                     self.assertTrue(s.codex_section_widget.isHidden())
                     self.assertFalse(s.ag_section_widget.isHidden())
@@ -373,7 +375,7 @@ class DualProviderUiTests(unittest.TestCase):
                     s.provider_switch.setCurrentIndex(cx_idx, False)
                     APP.processEvents()
                     self.assertEqual(pet.linkage_provider(), 'codex')
-                    self.assertEqual(s.tabs.tabText(2), 'Codex')
+                    self.assertEqual(s.tabs.tabText(3), 'Codex')
                     self.assertEqual(pet.bubble._editor_provider_button.text(), 'Codex')
                     self.assertFalse(s.codex_section_widget.isHidden())
                     self.assertTrue(s.ag_section_widget.isHidden())
@@ -402,7 +404,7 @@ class DualProviderUiTests(unittest.TestCase):
                     pet.open_settings()
                     APP.processEvents()
                     s = pet.settings_dialog
-                    s.build_page(2)
+                    s.build_page(3)
                     APP.processEvents()
 
                     ag_idx = s.provider_switch.findData('antigravity')

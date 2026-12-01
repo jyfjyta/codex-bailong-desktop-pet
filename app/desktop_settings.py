@@ -1,9 +1,9 @@
 """Non-modal settings, live controls and character diagnostics."""
 import copy
 import threading
-from PySide6.QtCore import Qt,QThread,Signal
-from PySide6.QtGui import QShortcut,QKeySequence
-from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QFormLayout,QTabWidget,QTabBar,QStackedWidget,QWidget,
+from PySide6.QtCore import Qt,QThread,Signal,QUrl
+from PySide6.QtGui import QShortcut,QKeySequence,QDesktopServices
+from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QGridLayout,QFormLayout,QTabWidget,QTabBar,QStackedWidget,QWidget,
     QCheckBox,QDoubleSpinBox,QPlainTextEdit,QPushButton,QComboBox,QLabel,QFileDialog,QMessageBox,QScrollArea,QLineEdit)
 from desktop_core import DEFAULTS,VERSION
 from desktop_services import autostart_enabled,set_autostart,import_character,validate_character,all_items
@@ -125,24 +125,11 @@ class SettingsDialog(QDialog):
             'QScrollBar:vertical:disabled,QScrollBar::handle:vertical:disabled{background:transparent;border-color:transparent;}')
         outer=QVBoxLayout(self);self.tabs=SettingsTabs(self);outer.addWidget(self.tabs,1)
         outer.setContentsMargins(10,8,10,8);outer.setSpacing(6);self.tabs.setDocumentMode(True);self.tabs.tabBar().setExpanding(True)
-        provider_bar=QWidget(self);provider_bar.setObjectName('linkage_provider_bar')
-        provider_bar.setStyleSheet(f'QWidget#linkage_provider_bar{{background:{SURFACE};border:1px solid {BORDER};border-radius:8px;}}')
-        pb_row=QHBoxLayout(provider_bar);pb_row.setContentsMargins(10,4,8,4);pb_row.setSpacing(8)
-        pb_title=QLabel('联动平台');pb_title.setStyleSheet(f'font-size:12px;font-weight:500;color:{PRIMARY};background:transparent;')
-        pb_row.addWidget(pb_title)
-        self.provider_switch=SlidingSegments([('Codex','codex'),('Antigravity','antigravity')],compact=True)
-        self.provider_switch.setObjectName('linkage_provider_switch')
-        self.provider_switch.setAccessibleName('切换联动平台：Codex 或 Antigravity')
-        self.provider_switch.currentIndexChanged.connect(self._on_provider_switched)
-        pb_row.addWidget(self.provider_switch,1)
-        self.provider_hint=QLabel();self.provider_hint.setStyleSheet(f'font-size:11px;color:{MUTED};background:transparent;')
-        pb_row.addWidget(self.provider_hint)
-        self.tabs.set_header_widget(provider_bar)
         self._page_forms={};self._built_pages=set();self._building_index=0;self.refresh_buttons={};self.ag_refresh_buttons={}
-        for title in ['面板与显示', '人物与动作', 'Codex 联动', '角色与素材', '闲聊与台词', '更新与维护']:self.tab(title)
+        for title in ['面板与显示', '人物与动作', '打字伴侣', 'AI 联动', '角色与素材', '闲聊与台词', '更新与维护']:self.tab(title)
         self.build_page(0)
         if not lazy:
-            for index in range(1,6):self.build_page(index)
+            for index in range(1,7):self.build_page(index)
         self.draft_status=QLabel();self.draft_status.setWordWrap(True);outer.addWidget(self.draft_status)
         self.status=QLabel();self.status.setWordWrap(True);outer.addWidget(self.status)
         row=QHBoxLayout()
@@ -213,7 +200,61 @@ class SettingsDialog(QDialog):
 
     def build_page_2(self):
         pet=self.pet
-        connection=self.tab('Codex 联动')
+        typing=self.tab('打字伴侣')
+        self.section(typing,'打字伴侣开关','勾选启用 Q 版敲键盘形态及按键气泡、隐私防窥、自动代打等交互。')
+        self.check(typing,'typing_companion','启用打字伴侣（Q 版敲键盘形态）')
+        self.check(typing,'tc_key_bubbles','敲击键盘弹出按键气泡')
+        self.check(typing,'tc_privacy_guard','输入密码时自动捂眼防窥')
+        self.check(typing,'tc_codex_autotype','AI 工作中自动代打键盘')
+        perm_btn=QPushButton('修复/重连键盘输入监控权限…')
+        perm_btn.clicked.connect(lambda:pet.ensure_typing_companion().reconnect_permissions())
+        typing.addRow(perm_btn)
+
+        self.section(typing,'打字形象（支持扩展新形象）','选择打字伴侣形象，或导入自制透明 PNG 形象包；缺省表情自动复用待机图。')
+        self.tc_skin_combo=QComboBox();self.tc_skin_combo.setObjectName('tc_skin_combo');self.tc_skin_combo.setAccessibleName('打字形象')
+        typing.addRow('当前打字形象',self.tc_skin_combo)
+        self.fields['tc_skin']=self.tc_skin_combo;self.field_tabs['tc_skin']=2;self.field_titles['tc_skin']='打字形象'
+        self.tc_skin_combo.currentIndexChanged.connect(lambda:self.edited('tc_skin'))
+        skin_row=QWidget();skin_btns=QHBoxLayout(skin_row);skin_btns.setContentsMargins(0,0,0,0)
+        for btn_name,title,slot in [('import_tc_skin','导入打字形象…',self.import_typing_skin),('open_tc_skins_dir','打开形象目录',self.open_typing_skins_folder),('refresh_tc_skins','刷新列表',lambda:self.refresh_typing_skins())]:
+            btn=QPushButton(title);btn.setObjectName(btn_name);btn.clicked.connect(slot);skin_btns.addWidget(btn)
+        typing.addRow(skin_row)
+        skin_note=QLabel('提示：新形象只需准备 skin.json 与 bongo_body_idle.png（可选各表情立绘与爪子贴图），放在形象目录内即可识别并随时切换。')
+        skin_note.setWordWrap(True);skin_note.setStyleSheet(f'font-size:11px;color:{MUTED};');typing.addRow(skin_note)
+
+        self.section(typing,'触发条件与表情自定义','为点击、摸头、连打停顿、拖拽晃动或 AI 任务事件指定触发的表情；修改后点击“应用”生效。')
+        from typing_companion.skins import TRIGGER_SPECS,CLICK_EXPRESSION_CHOICES,EXPRESSION_CHOICES
+        self.tc_trigger_combos={}
+        for key,title,_,allow_random in TRIGGER_SPECS:
+            combo=QComboBox();combo.setObjectName('tc_trigger_'+key);combo.setAccessibleName(title)
+            for code,label in (CLICK_EXPRESSION_CHOICES if allow_random else EXPRESSION_CHOICES):
+                combo.addItem(label,code)
+            combo.currentIndexChanged.connect(lambda *args:self.edited('tc_trigger_expressions'))
+            self.tc_trigger_combos[key]=combo;typing.addRow(title,combo)
+        self.field_tabs['tc_trigger_expressions']=2;self.field_titles['tc_trigger_expressions']='触发条件表情'
+        preview_row=QWidget();preview_grid=QGridLayout(preview_row);preview_grid.setContentsMargins(0,0,0,0);preview_grid.setSpacing(4)
+        for idx,(label,code) in enumerate([('开心','happy'),('眨眼','wink'),('生气','angry'),('委屈','flustered'),('偷笑','smug'),('星星眼','starry'),('打盹','sleepy'),('恢复自动','auto')]):
+            btn=QPushButton(label);btn.setObjectName('tc_preview_'+code);btn.clicked.connect(lambda checked=False,c=code:self.preview_typing_expression(c));preview_grid.addWidget(btn,idx//4,idx%4)
+        typing.addRow('即时预览表情',preview_row)
+        self.refresh_typing_skins()
+
+    def build_page_3(self):
+        pet=self.pet
+        connection=self.tab('AI 联动')
+
+        provider_card=QWidget();provider_card.setObjectName('linkage_provider_bar')
+        provider_card.setStyleSheet(f'QWidget#linkage_provider_bar{{background:{SURFACE};border:1px solid {BORDER};border-radius:8px;}}')
+        pb_row=QHBoxLayout(provider_card);pb_row.setContentsMargins(10,6,8,6);pb_row.setSpacing(8)
+        pb_title=QLabel('联动平台');pb_title.setStyleSheet(f'font-size:12px;font-weight:500;color:{PRIMARY};background:transparent;')
+        pb_row.addWidget(pb_title)
+        self.provider_switch=SlidingSegments([('Codex','codex'),('Antigravity','antigravity')],compact=True)
+        self.provider_switch.setObjectName('linkage_provider_switch')
+        self.provider_switch.setAccessibleName('切换联动平台：Codex 或 Antigravity')
+        self.provider_switch.currentIndexChanged.connect(self._on_provider_switched)
+        pb_row.addWidget(self.provider_switch,1)
+        self.provider_hint=QLabel();self.provider_hint.setStyleSheet(f'font-size:11px;color:{MUTED};background:transparent;')
+        pb_row.addWidget(self.provider_hint)
+        connection.addRow(provider_card)
 
         self.ag_section_widget=QWidget();ag_form=QFormLayout(self.ag_section_widget)
         ag_form.setContentsMargins(0,0,0,0);ag_form.setVerticalSpacing(5);ag_form.setHorizontalSpacing(12)
@@ -306,7 +347,7 @@ class SettingsDialog(QDialog):
         self._refresh_ag_hooks_ui()
         self._update_provider_ui(self.pet.settings.get('linkage_provider','codex'))
 
-    def build_page_3(self):
+    def build_page_4(self):
         pet=self.pet
         library=self.tab('角色与素材')
         if hasattr(pet,'materials'):
@@ -323,7 +364,7 @@ class SettingsDialog(QDialog):
         button=QPushButton('检查所有素材');button.clicked.connect(self.validate);library.addRow(button)
         self.library_status=QLabel();self.library_status.setWordWrap(True);library.addRow(self.library_status)
 
-    def build_page_4(self):
+    def build_page_5(self):
         pet=self.pet
         chat=self.tab('闲聊与台词')
         self.section(chat,'白龙聊天服务','与 Codex 的只读联动独立；仅主动发送时调用。')
@@ -335,10 +376,10 @@ class SettingsDialog(QDialog):
         self.lines=QPlainTextEdit();self.lines.setMaximumHeight(100);self.lines.setPlaceholderText('每行一句，自动台词不会播放声音');chat.addRow('自定义台词',self.lines)
         self.field_tabs['talk_lines']=self._building_index;self.field_titles['talk_lines']='自定义台词';self.lines.textChanged.connect(lambda:self.edited('talk_lines'))
 
-    def build_page_5(self):
+    def build_page_6(self):
         pet=self.pet
         maintenance=self.tab('更新与维护')
-        self.section(maintenance,'软件更新','macOS 测试版暂不支持应用内更新，自动检查不会运行。' if MACOS else '检查 GitHub 公开稳定版；下载和安装由你主动发起。')
+        self.section(maintenance,'软件更新','检查 GitHub 公开稳定版；'+('下载后打开 DMG 安装镜像由你拖入“应用程序”覆盖（保留设置与数据）。' if MACOS else '下载和安装由你主动发起。'))
         self.check(maintenance,'update_checks','自动检查更新（不自动下载）')
         if hasattr(pet,'updates'):
             from update_widgets import UpdatePanel
@@ -415,7 +456,7 @@ class SettingsDialog(QDialog):
             area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn);area.setWidget(widget)
             bar=area.verticalScrollBar();bar.setSingleStep(32)
             bar.rangeChanged.connect(lambda low,high,b=bar:b.setEnabled(high>low))
-            index=self.tabs.addTab(area,{'面板与显示':'面板','人物与动作':'人物','Codex 联动':'Codex','角色与素材':'素材','闲聊与台词':'闲聊','更新与维护':'维护'}.get(title,title))
+            index=self.tabs.addTab(area,{'面板与显示':'面板','人物与动作':'人物','打字伴侣':'打字','AI 联动':'Codex','角色与素材':'素材','闲聊与台词':'闲聊','更新与维护':'维护'}.get(title,title))
             self.tabs.setTabToolTip(index,title)
         else:self.tabs.addTab(widget,title)
         self._page_forms[title]=form
@@ -435,11 +476,22 @@ class SettingsDialog(QDialog):
         widget.valueChanged.connect(lambda:self.edited(key))
     def fill(self,settings):
         self._writing_widgets=True
+        if hasattr(self,'tc_skin_combo'):
+            self.refresh_typing_skins(settings.get('tc_skin',DEFAULTS['tc_skin']))
         for key,widget in self.fields.items():
             if isinstance(widget,QCheckBox):widget.setChecked(settings.get(key,DEFAULTS[key]))
-            elif isinstance(widget,(QComboBox,SlidingSegments)):widget.setCurrentIndex(widget.findData(settings.get(key,DEFAULTS[key])))
+            elif isinstance(widget,(QComboBox,SlidingSegments)):
+                idx=widget.findData(settings.get(key,DEFAULTS[key]))
+                widget.setCurrentIndex(idx if idx>=0 else 0)
             elif isinstance(widget,QLineEdit):widget.setText(settings.get(key,DEFAULTS[key]))
             else:widget.setValue(settings.get(key,DEFAULTS[key])*self.factors.get(key,1))
+        if hasattr(self,'tc_trigger_combos'):
+            trig=settings.get('tc_trigger_expressions',DEFAULTS['tc_trigger_expressions'])
+            if not isinstance(trig,dict):trig=DEFAULTS['tc_trigger_expressions']
+            for k,combo in self.tc_trigger_combos.items():
+                val=trig.get(k,DEFAULTS['tc_trigger_expressions'].get(k,'none'))
+                idx=combo.findData(val)
+                combo.setCurrentIndex(idx if idx>=0 else 0)
         if hasattr(self,'lines'):
             lines='\n'.join(settings.get('talk_lines',DEFAULTS['talk_lines']))
             current=[line.strip() for line in self.lines.toPlainText().splitlines() if line.strip()]
@@ -472,15 +524,20 @@ class SettingsDialog(QDialog):
             self.status.setText('切换额度模型组失败：'+str(error))
     def _update_provider_ui(self,provider):
         ag=provider=='antigravity'
-        idx=self.provider_switch.findData('antigravity' if ag else 'codex')
-        if idx>=0 and self.provider_switch.currentIndex()!=idx:
-            blocked=self.provider_switch.blockSignals(True)
-            self.provider_switch.setCurrentIndex(idx,False)
-            self.provider_switch.blockSignals(blocked)
-        self.provider_hint.setText('桌面端 + agy 额度' if ag else 'CLI + 本机日志')
-        if self.tabs.count()>2:
-            self.tabs.setTabText(2,('Antigravity' if self.embedded else 'Antigravity 联动') if ag else ('Codex' if self.embedded else 'Codex 联动'))
-            self.tabs.setTabToolTip(2,'Antigravity 联动' if ag else 'Codex 联动')
+        if hasattr(self,'provider_switch'):
+            idx=self.provider_switch.findData('antigravity' if ag else 'codex')
+            if idx>=0 and self.provider_switch.currentIndex()!=idx:
+                blocked=self.provider_switch.blockSignals(True)
+                self.provider_switch.setCurrentIndex(idx,False)
+                self.provider_switch.blockSignals(blocked)
+        if hasattr(self,'provider_hint'):
+            self.provider_hint.setText('桌面端 + agy 额度' if ag else 'CLI + 本机日志')
+        if self.tabs.count()>3:
+            self.tabs.setTabText(3,('Antigravity' if self.embedded else 'Antigravity 联动') if ag else ('Codex' if self.embedded else 'Codex 联动'))
+            self.tabs.setTabToolTip(3,'Antigravity 联动' if ag else 'Codex 联动')
+        label='Antigravity' if ag else 'Codex'
+        if 'tc_codex_autotype' in self.fields:
+            self.fields['tc_codex_autotype'].setText(f'{label} 工作中自动代打键盘')
         if hasattr(self,'codex_section_widget'):
             self.codex_lifecycle_widget.setVisible(not ag)
             self.codex_section_widget.setVisible(not ag)
@@ -492,12 +549,50 @@ class SettingsDialog(QDialog):
                     blocked=self.ag_bucket_switch.blockSignals(True)
                     self.ag_bucket_switch.setCurrentIndex(bidx,False)
                     self.ag_bucket_switch.blockSignals(blocked)
-            label='Antigravity' if ag else 'Codex'
             if 'commentary' in self.fields:self.fields['commentary'].setText(f'显示 {label} 工作过程与回复摘要')
             if 'status_actions' in self.fields:self.fields['status_actions'].setText(f'人物响应 {label} 状态')
             if ag:
                 self._refresh_ag_hooks_ui()
                 if hasattr(self,'ag_health_panel'):self._sync_ag_health_panel(self.pet.connection_health.snapshot())
+    def refresh_typing_skins(self,target_skin=None):
+        if not hasattr(self,'tc_skin_combo'):return
+        from typing_companion.skins import list_skins
+        prev_writing=self._writing_widgets
+        self._writing_widgets=True
+        try:
+            selected=target_skin
+            if selected is None:
+                if self.draft is not None:selected=self.draft.values.get('tc_skin',self.pet.settings.get('tc_skin',DEFAULTS['tc_skin']))
+                else:selected=self.tc_skin_combo.currentData() or self.pet.settings.get('tc_skin',DEFAULTS['tc_skin'])
+            self.tc_skin_combo.clear()
+            for item in list_skins():
+                label=item['name'] if item['builtin'] else f"{item['name']}（{item['id']}）"
+                self.tc_skin_combo.addItem(label,item['id'])
+            idx=self.tc_skin_combo.findData(selected)
+            self.tc_skin_combo.setCurrentIndex(idx if idx>=0 else 0)
+        finally:
+            self._writing_widgets=prev_writing
+    def import_typing_skin(self):
+        source=QFileDialog.getExistingDirectory(self,'选择包含 bongo_body_idle.png / skin.json 的打字形象文件夹')
+        if not source:return
+        try:
+            from typing_companion.skins import import_skin
+            skin=import_skin(source)
+            self.refresh_typing_skins(skin['id'])
+            if self.draft is not None:
+                self.draft.set('tc_skin',skin['id'])
+                self.update_draft_state()
+            self.status.setText(f"已导入打字形象「{skin['name']}」，点击“应用”即可切换使用。")
+        except (OSError,ValueError) as error:
+            self.status.setText('导入打字形象失败：'+str(error))
+    def open_typing_skins_folder(self):
+        from typing_companion.skins import ensure_skins_guide
+        folder=ensure_skins_guide()
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+    def preview_typing_expression(self,expr):
+        if not self.pet.is_typing_companion():
+            self.status.setText('请先启用打字伴侣后预览表情。');return
+        self.pet.ensure_typing_companion().trigger_expression(None if expr=='auto' else expr)
     def _refresh_ag_hooks_ui(self):
         if not hasattr(self,'ag_hooks_button'):return
         try:
@@ -539,6 +634,8 @@ class SettingsDialog(QDialog):
         if key=='startup':value=self.startup.isChecked()
         elif key=='codex_startup':value=self.codex_startup.isChecked()
         elif key=='talk_lines':value=[line.strip() for line in self.lines.toPlainText().splitlines() if line.strip()]
+        elif key=='tc_trigger_expressions':
+            value={k:(w.currentData() or DEFAULTS['tc_trigger_expressions'][k]) for k,w in getattr(self,'tc_trigger_combos',{}).items()}
         else:
             widget=self.fields[key];value=widget.isChecked() if isinstance(widget,QCheckBox) else widget.currentData() if isinstance(widget,(QComboBox,SlidingSegments)) else widget.text() if isinstance(widget,QLineEdit) else widget.value()/self.factors.get(key,1)
         self.draft.set(key,value);self.status.clear();self.update_draft_state()
@@ -564,7 +661,7 @@ class SettingsDialog(QDialog):
             self.lines.setEnabled(talking)
     def defaults(self):
         for key,tab in self.field_tabs.items():
-            if tab==self.tabs.currentIndex() and key in DEFAULTS:self.draft.set(key,DEFAULTS[key])
+            if tab==self.tabs.currentIndex() and key in DEFAULTS:self.draft.set(key,copy.deepcopy(DEFAULTS[key]))
         self.fill(self.draft.values);self.update_draft_state();self.status.setText('已载入本页默认值，应用后生效；不影响启动登记、角色资源及聊天服务。')
     def apply(self):
         values=self.draft.changes();startup=values.pop('startup',None);codex_startup=values.pop('codex_startup',None);messages=[]

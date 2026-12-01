@@ -189,6 +189,8 @@ class DesktopPet(EnhancedPet):
         if self.typing_companion is None:
             from typing_companion import TypingCompanionController
             self.typing_companion=TypingCompanionController(self)
+            if hasattr(self,'settings'):
+                self.typing_companion.apply_options(self.settings)
             if getattr(self,'last_activity',None):
                 self.typing_companion.on_codex_activity(dict(self.last_activity,kind='status'))
         return self.typing_companion
@@ -888,13 +890,22 @@ class DesktopPet(EnhancedPet):
         self.stop_walk();self.throwing=False
         screen=QApplication.screenAt(QCursor.pos()) or QApplication.primaryScreen();a=screen.availableGeometry()
         self.move(clamp_position(QPoint(a.right()-self.width()-20,a.bottom()-self.height()-20),self.size(),a));self.remember_wander_home();self.position_bubble();self.save_settings()
+    def ensure_on_screen(self):
+        super().ensure_on_screen()
+        if getattr(self,'enhanced_ready',False):
+            peeking=bool(self.is_typing_companion() and self.typing_companion is not None and self.typing_companion.get_peek_edge()!='none')
+            if sys.platform=='win32' and QApplication.platformName()=='windows' and self.isVisible() and not self.dragging and not peeking:
+                from native_coordinates import keep_window_in_work_area
+                if keep_window_in_work_area(int(self.winId()),logical_size=(self.width(),self.height()),qt_ratio=self.devicePixelRatioF()):
+                    self.position_bubble()
+
     def recover(self):
         self._desktop_hidden=False
         pad=getattr(self,'_restore_pad',None)
         if pad:pad.hide()
         values={'mouse_through':False}
         if not self.settings.get('character_visible',True):values['bubble']=True
-        self.apply_settings(values);self.apply_surface_visibility();self.bubble.redraw();self.position_bubble()
+        self.apply_settings(values);self.apply_surface_visibility();self.ensure_on_screen();self.bubble.redraw();self.position_bubble()
         self._tray_tip()
     def restore_pad(self):
         pad=getattr(self,'_restore_pad',None)
@@ -1191,6 +1202,12 @@ class DesktopPet(EnhancedPet):
         try:
             release=self.updates.release
             if release is None:raise OSError('更新信息已失效，请重新检查')
+            paths=cache_paths(self.updates.cache,release.version)
+            if release.kind=='dmg':
+                expected=paths['dmg']
+                if Path(path).resolve()!=expected.resolve() or not expected.is_file():raise OSError('安装镜像尚未就绪，请重新下载')
+                subprocess.Popen(['open',str(expected)])
+                self.updates.installing();return
             if release.kind=='program':
                 from program_updates import program_paths,verify_ready
                 expected=program_paths(self.updates.cache,release.version)['source']
@@ -1198,8 +1215,33 @@ class DesktopPet(EnhancedPet):
                 exe=verify_ready(expected,self.updates.cache,release.version,release.sha256,full=False)
                 subprocess.Popen([str(exe),'--apply-program-update'],cwd=str(expected),creationflags=0x08000000 if sys.platform=='win32' else 0)
                 self.updates.installing();return
-            expected=cache_paths(self.updates.cache,release.version)['installer']
-            if Path(path).resolve()!=expected.resolve() or not expected.is_file():raise OSError('安装程序尚未就绪，请重新下载')
+            resolved=Path(path).resolve()
+            if resolved==paths['portable_exe'].resolve() and paths['portable_exe'].is_file():
+                if sys.platform=='win32' and getattr(sys,'frozen',False) and Path(sys.executable).name.lower()=='bailongenhanced.exe':
+                    app_dir=Path(sys.executable).resolve().parent
+                    src_dir=paths['portable_dir'].resolve()
+                    script=paths['portable_dir'].parent/'apply-portable-update.ps1'
+                    esc_src=str(src_dir).replace("'","''")
+                    esc_dst=str(app_dir).replace("'","''")
+                    esc_exe=str(app_dir/'BailongEnhanced.exe').replace("'","''")
+                    ps_body=(
+                        f"$pidWait={os.getpid()}\n"
+                        "$deadline=(Get-Date).AddSeconds(30)\n"
+                        "while((Get-Date)-lt $deadline -and (Get-Process -Id $pidWait -ErrorAction SilentlyContinue)){Start-Sleep -Milliseconds 250}\n"
+                        f"Copy-Item -Path '{esc_src}\\*' -Destination '{esc_dst}' -Recurse -Force\n"
+                        f"Start-Process -FilePath '{esc_exe}' -WorkingDirectory '{esc_dst}'\n"
+                    )
+                    script.write_text(ps_body,encoding='utf-8')
+                    subprocess.Popen(['powershell.exe','-NoProfile','-ExecutionPolicy','Bypass','-File',str(script)],
+                        cwd=str(src_dir),creationflags=0x08000000)
+                    self.updates.installing()
+                    QTimer.singleShot(300,self.close)
+                    return
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(paths['portable_dir'])))
+                self.updates.publish(phase='ready',message='新版免安装包已解压并打开目录，可关闭当前桌宠后覆盖运行。')
+                return
+            expected=paths['installer']
+            if resolved!=expected.resolve() or not expected.is_file():raise OSError('安装程序尚未就绪，请重新下载')
             subprocess.Popen([str(expected),'--quick'],cwd=str(expected.parent),creationflags=0x08000000 if sys.platform=='win32' else 0)
             self.updates.installing()
         except (OSError,ValueError,UpdateError) as error:self.updates.install_failed(str(error))
@@ -1366,6 +1408,12 @@ class DesktopPet(EnhancedPet):
             if self.settings_dialog:self.settings_dialog.reload()
         except (OSError,ValueError) as error:QMessageBox.warning(self.settings_dialog,'恢复失败',str(error))
     def record_state(self):
+        if sys.platform=='win32' and self.settings.get('on_top') and not self._video_yielded and self.bubble.panel_page=='status' and self.isVisible() and self.bubble.isVisible():
+            t=self.bubble.size_transition
+            if not (t.preparing or t.running or t.landing.image is not None):
+                api=getattr(self.video_yield,'api',None) if getattr(self,'video_yield',None) else None
+                if api is not None and hasattr(api,'stack_topmost_below'):
+                    api.stack_topmost_below(int(self.winId()),int(self.bubble.winId()))
         path=STATE_DIR/'runtime.json';value=super().runtime_state()
         value['status_icon_timing']=self.bubble.status_indicator.timing_snapshot()
         value['material_status_cached']=True

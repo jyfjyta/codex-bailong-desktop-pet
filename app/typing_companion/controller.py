@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QApplication
 
 from .layout import COMPANION_H, COMPANION_W
 from .renderer import TypingCompanionRenderer
+from .skins import resolve_skin
 
 CODING_AUTO_VKS: tuple[int, ...] = (
     0x41, 0x43, 0x44, 0x45, 0x46, 0x49, 0x4C, 0x4E, 0x4F, 0x50,
@@ -122,6 +123,11 @@ class TypingCompanionController(QObject):
         self.renderer.show_key_bubbles = bool(settings.get('tc_key_bubbles', True))
         if self._privacy_guard is not None:
             self._privacy_guard.enabled = bool(settings.get('tc_privacy_guard', True))
+        self.renderer.set_trigger_expressions(settings.get('tc_trigger_expressions'))
+        skin = resolve_skin(settings.get('tc_skin'))
+        if self.renderer.set_skin(skin['id'], skin['dir'], skin.get('meta')):
+            self._ensure_fast_clock()
+            self.pet.update()
 
     def reconnect_permissions(self) -> None:
         if sys.platform == 'darwin':
@@ -138,17 +144,19 @@ class TypingCompanionController(QObject):
             self._codex_working = False
             self._sync_auto_typing()
             if self.active and not self._paused:
-                self.renderer.trigger_celebrate(time.perf_counter(), 2.8)
-                self._ensure_fast_clock()
-                self.pet.update()
+                expr = self.renderer.trigger_expressions.get('ai_complete', 'starry')
+                if self.renderer.trigger_by_name(expr, time.perf_counter(), 2.8) is not None:
+                    self._ensure_fast_clock()
+                    self.pet.update()
             return
         if kind in ('error', 'failed'):
             self._codex_working = False
             self._sync_auto_typing()
             if self.active and not self._paused:
-                self.renderer.trigger_angry(time.perf_counter(), 2.8)
-                self._ensure_fast_clock()
-                self.pet.update()
+                expr = self.renderer.trigger_expressions.get('ai_error', 'angry')
+                if self.renderer.trigger_by_name(expr, time.perf_counter(), 2.8) is not None:
+                    self._ensure_fast_clock()
+                    self.pet.update()
             return
         if kind == 'status':
             state = event.get('state', 'idle')
@@ -235,9 +243,10 @@ class TypingCompanionController(QObject):
         if not self.active or self._paused:
             return
         now = time.perf_counter()
-        self.renderer.trigger_angry(now, 2.6)
-        self._ensure_fast_clock()
-        self.pet.update()
+        expr = self.renderer.trigger_expressions.get('drag_shake', 'angry')
+        if self.renderer.trigger_by_name(expr, now, 2.6) is not None:
+            self._ensure_fast_clock()
+            self.pet.update()
 
     def trigger_expression(self, expr: str | None) -> None:
         if not self.active or self._paused:

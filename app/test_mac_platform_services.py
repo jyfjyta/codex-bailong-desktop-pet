@@ -68,13 +68,32 @@ class KeychainTests(unittest.TestCase):
 
 @unittest.skipUnless(sys.platform=='darwin','macOS update policy')
 class MacUpdateTests(unittest.TestCase):
-    def test_controller_never_checks_downloads_or_installs(self):
+    def test_macos_controller_supports_dmg_check_and_staging(self):
         from PySide6.QtWidgets import QApplication
         QApplication.instance() or QApplication([])
-        from update_controller import UpdateController,MAC_MESSAGE
+        from app_updates import parse_release,REPOSITORY
+        from update_controller import UpdateController
+        from update_widgets import UpdatePanel
+        dmg_name='bailong-desktop-pet-9.9.9-macos-arm64.dmg'
+        rel_json=dict(
+            tag_name='v9.9.9',draft=False,prerelease=False,body='# macOS 新版',
+            assets=[dict(name=dmg_name,size=128,state='uploaded',digest='sha256:'+'c'*64,
+                browser_download_url=f'https://github.com/{REPOSITORY}/releases/download/v9.9.9/{dmg_name}')],
+        )
+        rel=parse_release(rel_json,platform='darwin')
+        self.assertEqual(rel.kind,'dmg')
+        self.assertEqual(rel.asset_name,dmg_name)
         with tempfile.TemporaryDirectory() as folder,patch('update_controller.UpdateJob') as job:
-            c=UpdateController('0.8.8',Path(folder));c.configure(True)
-            self.assertFalse(c.enabled);self.assertFalse(c.check());self.assertFalse(c.download_install())
-            job.assert_not_called();self.assertEqual(c.state['message'],MAC_MESSAGE);c.shutdown()
+            c=UpdateController('0.8.8',Path(folder));panel=UpdatePanel(c)
+            try:
+                c.configure(True)
+                self.assertTrue(c.enabled)
+                self.assertTrue(c.check())
+                job.assert_called_once()
+                c.release=rel
+                c.publish(phase='available',latest='9.9.9',package_kind='dmg',total=128,url=rel.url,notes=rel.notes)
+                self.assertIn('镜像',panel.install.text())
+            finally:
+                c.shutdown();panel.close();panel.deleteLater();c.deleteLater()
 
 if __name__=='__main__':unittest.main()

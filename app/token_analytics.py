@@ -33,11 +33,34 @@ def message_text(content):
     if isinstance(content,list):return '\n'.join(v.get('text','') for v in content if isinstance(v,dict) and isinstance(v.get('text'),str))
     return ''
 
+def continuation(meta):
+    """Codex paginated logs can start with cumulative totals inherited from a prior segment."""
+    if not isinstance(meta,dict) or meta.get('type')!='session_meta':return False
+    payload=meta.get('payload')
+    return isinstance(payload,dict) and isinstance(payload.get('history_base'),dict) and bool(payload['history_base'].get('thread_id'))
+
+def initial_delta(info,total,a,b):
+    last=info.get('last_token_usage') if isinstance(info,dict) else None
+    if not isinstance(last,dict):return 0,None,None
+    delta,di,do=(counter(last.get(k)) for k in ('total_tokens','input_tokens','output_tokens'))
+    if delta is None and di is not None and do is not None:delta=di+do
+    if delta is None or delta>total:return 0,None,None
+    if di is None or do is None or di+do!=delta or a is None or b is None or di>a or do>b:
+        return delta,None,None
+    return delta,di,do
+
 def scan_file(index,db,path,stop):
     key=str(path.resolve());size=path.stat().st_size
     row=db.execute('SELECT offset,highwater,session,model,turn,input_water,output_water FROM files WHERE path=?',(key,)).fetchone()
     offset,previous,sid,model,turn,pi,po=row or (0,0,path.stem,UNKNOWN,'',0,0)
     if size<offset:offset,previous,sid,model,turn,pi,po=0,0,path.stem,UNKNOWN,'',0,0;index.format_known.pop(key,None)
+    is_continuation=False
+    if offset==0 and size>0:
+        try:
+            with path.open('rb') as header:
+                hdr=header.readline(4*1024*1024)
+            is_continuation=continuation(json.loads(hdr))
+        except (OSError,ValueError,TypeError):is_continuation=False
     if size==offset and row:
         if key not in index.format_known:
             try:
@@ -96,8 +119,13 @@ def scan_file(index,db,path,stop):
                     total=a+b
                 model=model_name(p.get('model')) or model_name(info.get('model')) or model
             except (TypeError,AttributeError):continue
-            delta=max(0,total-previous);previous=max(previous,total)
-            di=max(0,a-pi) if a is not None else None;do=max(0,b-po) if b is not None else None
+            if is_continuation and previous==0:
+                delta,di,do=initial_delta(info,total,a,b)
+                is_continuation=False
+            else:
+                delta=max(0,total-previous)
+                di=max(0,a-pi) if a is not None else None;do=max(0,b-po) if b is not None else None
+            previous=max(previous,total)
             if a is not None:pi=max(pi,a)
             if b is not None:po=max(po,b)
             if not delta:continue

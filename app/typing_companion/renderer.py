@@ -21,6 +21,7 @@ from PySide6.QtGui import (
 )
 
 from .layout import COMPANION_H, COMPANION_W, DESK_TILT_DEG, LINEART_HEX, TAIL_KEY_IDS, UI_FONT_FAMILY, PerspectiveDeck
+from .skins import DEFAULT_TRIGGER_EXPRESSIONS, builtin_assets_dir, normalize_trigger_expressions
 
 
 class Spring:
@@ -137,43 +138,24 @@ class TypingCompanionRenderer:
         'starry',
         'smug',
         'flustered',
+        'shy',
     )
 
     def __init__(self, asset_dir: Path | None = None) -> None:
         if asset_dir is None:
-            try:
-                from platform_paths import app_root
-                candidate = app_root() / 'app' / 'typing_companion' / 'assets'
-                asset_dir = candidate if candidate.is_dir() else (Path(__file__).resolve().parent / 'assets')
-            except Exception:
-                asset_dir = Path(__file__).resolve().parent / 'assets'
-        self.asset_dir = asset_dir
+            asset_dir = builtin_assets_dir()
+        self.default_asset_dir = Path(asset_dir)
+        self.asset_dir = self.default_asset_dir
+        self.skin_id = 'bailong'
+        self.skin_dir: Path | None = None
+        self.trigger_expressions: dict[str, str] = dict(DEFAULT_TRIGGER_EXPRESSIONS)
         self.deck = PerspectiveDeck()
         self._raw_images: dict[str, QImage] | None = None
         self._pixmaps: dict[str, QPixmap] | None = None
         self._scaled_key: tuple[int, int] | None = None
         self._scaled_cache: dict[str, QPixmap] = {}
 
-        self._body_size = 512.0
-        self._eye_center_norm = (0.5078, 0.5020)
-        self._shoulder_l_norm = (0.4141, 0.6367)
-        self._shoulder_r_norm = (0.5977, 0.6562)
-        self._paw_meta: dict[str, dict] = {
-            'left': {'w': 98, 'h': 76, 'pivot': [78.0, 14.0], 'tip': [34.0, 54.0]},
-            'right': {'w': 78, 'h': 78, 'pivot': [38.0, 10.0], 'tip': [34.0, 54.0]},
-        }
-        meta_path = self.asset_dir / 'meta.json'
-        if meta_path.is_file():
-            try:
-                meta = json.loads(meta_path.read_text(encoding='utf-8'))
-                if meta.get('version', 0) >= 8:
-                    self._body_size = float(meta.get('body_size', 512.0))
-                    self._eye_center_norm = tuple(meta['eye_center_norm'])
-                    self._shoulder_l_norm = tuple(meta['shoulder_l_norm'])
-                    self._shoulder_r_norm = tuple(meta['shoulder_r_norm'])
-                    self._paw_meta = {'left': meta['paw_l'], 'right': meta['paw_r']}
-            except (OSError, ValueError, KeyError):
-                pass
+        self._load_geometry_meta(self.default_asset_dir)
 
         self.shift_spring = Spring(0.0, hz=5.2, damping=0.88)
         self.bob_spring = Spring(0.0, hz=4.6, damping=0.84)
@@ -281,6 +263,8 @@ class TypingCompanionRenderer:
         self.starry_until = 0.0
         self.smug_until = 0.0
         self.flustered_until = 0.0
+        self._custom_expr: str | None = None
+        self._custom_expr_until = 0.0
         self.manual_expr: str | None = None
         self.manual_expr_until = 0.0
         self.click_timestamps: list[float] = []
@@ -361,12 +345,87 @@ class TypingCompanionRenderer:
         ly = max(12.0, min(40.0, pk.local_center.y() - 1.5))
         return self.deck.local_to_world_xy(lx, ly)
 
+    def _load_geometry_meta(self, folder: Path, extra_meta: dict | None = None) -> None:
+        self._body_size = 512.0
+        self._eye_center_norm = (0.5078, 0.5020)
+        self._shoulder_l_norm = (0.4141, 0.6367)
+        self._shoulder_r_norm = (0.5977, 0.6562)
+        self._paw_meta = {
+            'left': {'w': 98, 'h': 76, 'pivot': [78.0, 14.0], 'tip': [34.0, 54.0]},
+            'right': {'w': 78, 'h': 78, 'pivot': [38.0, 10.0], 'tip': [34.0, 54.0]},
+        }
+        sources: list[dict] = []
+        for candidate in (self.default_asset_dir / 'meta.json', folder / 'meta.json', folder / 'skin.json'):
+            if candidate.is_file():
+                try:
+                    data = json.loads(candidate.read_text(encoding='utf-8'))
+                    if isinstance(data, dict):
+                        sources.append(data)
+                except (OSError, ValueError):
+                    pass
+        if isinstance(extra_meta, dict):
+            sources.append(extra_meta)
+        for meta in sources:
+            if 'version' in meta and meta.get('version', 0) < 8 and 'skin.json' not in str(meta):
+                pass
+            try:
+                if 'body_size' in meta:
+                    self._body_size = float(meta['body_size'])
+                if isinstance(meta.get('eye_center_norm'), (list, tuple)) and len(meta['eye_center_norm']) == 2:
+                    self._eye_center_norm = (float(meta['eye_center_norm'][0]), float(meta['eye_center_norm'][1]))
+                if isinstance(meta.get('shoulder_l_norm'), (list, tuple)) and len(meta['shoulder_l_norm']) == 2:
+                    self._shoulder_l_norm = (float(meta['shoulder_l_norm'][0]), float(meta['shoulder_l_norm'][1]))
+                if isinstance(meta.get('shoulder_r_norm'), (list, tuple)) and len(meta['shoulder_r_norm']) == 2:
+                    self._shoulder_r_norm = (float(meta['shoulder_r_norm'][0]), float(meta['shoulder_r_norm'][1]))
+                if isinstance(meta.get('paw_l'), dict):
+                    self._paw_meta['left'] = dict(meta['paw_l'])
+                if isinstance(meta.get('paw_r'), dict):
+                    self._paw_meta['right'] = dict(meta['paw_r'])
+            except (TypeError, ValueError, KeyError):
+                pass
+
+    def set_skin(self, skin_id: str, skin_dir: Path | None, meta: dict | None = None) -> bool:
+        """Switch active typing companion skin folder and flush cached sprites cleanly."""
+        target_id = str(skin_id or 'bailong').strip() or 'bailong'
+        target_dir = None if (target_id == 'bailong' or skin_dir is None) else Path(skin_dir)
+        if target_id == self.skin_id and target_dir == self.skin_dir:
+            return False
+        self.skin_id = target_id
+        self.skin_dir = target_dir
+        self.asset_dir = target_dir if target_dir is not None else self.default_asset_dir
+        self._load_geometry_meta(self.asset_dir, extra_meta=meta)
+        self._raw_images = None
+        self._pixmaps = None
+        self._scaled_key = None
+        self._scaled_cache.clear()
+        return True
+
+    def set_trigger_expressions(self, mapping: dict | None) -> None:
+        self.trigger_expressions = normalize_trigger_expressions(mapping)
+
     def _ensure_raw_images(self) -> dict[str, QImage]:
         if self._raw_images is None:
             imgs: dict[str, QImage] = {}
+            custom_dir = self.skin_dir if (self.skin_dir is not None and self.skin_dir.is_dir()) else None
+            custom_idle = (custom_dir / 'bongo_body_idle.png') if custom_dir is not None else None
+            custom_has_idle = bool(custom_idle is not None and custom_idle.is_file())
+            eye_layers = {'bongo_sclera', 'bongo_irises', 'bongo_eye_frame', 'bongo_collar_front'}
+            paw_layers = {'bongo_paw_l', 'bongo_paw_r'}
             for name in self.SPRITE_NAMES:
-                p = self.asset_dir / f'{name}.png'
-                imgs[name] = QImage(str(p)) if p.is_file() else QImage()
+                if custom_dir is not None:
+                    override = custom_dir / f'{name}.png'
+                    if override.is_file():
+                        imgs[name] = QImage(str(override))
+                    elif custom_has_idle and name in eye_layers:
+                        imgs[name] = QImage()
+                    elif custom_has_idle and name not in paw_layers:
+                        imgs[name] = QImage(str(custom_idle))
+                    else:
+                        fallback = self.default_asset_dir / f'{name}.png'
+                        imgs[name] = QImage(str(fallback)) if fallback.is_file() else QImage()
+                else:
+                    p = self.default_asset_dir / f'{name}.png'
+                    imgs[name] = QImage(str(p)) if p.is_file() else QImage()
             self._raw_images = imgs
         return self._raw_images
 
@@ -424,6 +483,8 @@ class TypingCompanionRenderer:
             return self.manual_expr
         if now < self.dizzy_until or self.dizzy_amount > 0.25:
             return 'angry'
+        if self._custom_expr and now < self._custom_expr_until:
+            return self._custom_expr
         if now < self.angry_until:
             return 'angry'
         if now < self.flustered_until:
@@ -433,9 +494,17 @@ class TypingCompanionRenderer:
             return 'angry'
         if now < self.starry_until or now < self.celebrate_until:
             return 'starry'
-        if self.pet_energy > 0.22 or now < self.happy_until:
+        if self.pet_energy > 0.22:
+            expr = self.trigger_expressions.get('head_stroke', 'happy')
+            if expr != 'none':
+                return expr
+        if now < self.happy_until:
             return 'happy'
-        if self.cheek_energy > 0.22 or now < self.wink_until:
+        if self.cheek_energy > 0.22:
+            expr = self.trigger_expressions.get('cheek_stroke', 'wink')
+            if expr != 'none':
+                return expr
+        if now < self.wink_until:
             return 'wink'
         if now < self.smug_until:
             return 'smug'
@@ -486,6 +555,8 @@ class TypingCompanionRenderer:
         self.starry_until = 0.0
         self.smug_until = 0.0
         self.flustered_until = 0.0
+        self._custom_expr = None
+        self._custom_expr_until = 0.0
         self.manual_expr = None
         self.manual_expr_until = 0.0
         self.click_timestamps.clear()
@@ -784,13 +855,49 @@ class TypingCompanionRenderer:
         self.bob_spring.kick(12.0)
         self.pet_lean_spring.kick(random.choice((-0.55, 0.55)))
 
+    def _clear_transient_expressions(self) -> None:
+        self.angry_until = self.flustered_until = self.starry_until = self.celebrate_until = 0.0
+        self.happy_until = self.wink_until = self.smug_until = 0.0
+        self._custom_expr = None
+        self._custom_expr_until = 0.0
+
+    def trigger_by_name(self, expr: str | None, now: float, duration: float = 2.4) -> str | None:
+        """Fire a named expression preset (including 'random' or 'none' no-op)."""
+        if not expr or expr == 'none':
+            return None
+        chosen = expr
+        if chosen == 'random':
+            pool = ('flustered', 'wink', 'smug', 'happy', 'starry')
+            last = getattr(self, '_last_click_expr', None)
+            choices = [e for e in pool if e != last] or list(pool)
+            chosen = random.choice(choices)
+            self._last_click_expr = chosen
+        if chosen == 'flustered':
+            self.trigger_flustered(now, duration)
+        elif chosen == 'wink':
+            self.trigger_wink(now, duration)
+        elif chosen == 'smug':
+            self.trigger_smug(now, duration)
+        elif chosen == 'happy':
+            self.trigger_happy(now, duration)
+        elif chosen == 'angry':
+            self.trigger_angry(now, duration)
+        elif chosen == 'starry':
+            self.trigger_celebrate(now, duration)
+        elif chosen in ('sleepy', 'shy'):
+            self._custom_expr = chosen
+            self._custom_expr_until = max(self._custom_expr_until, now + duration)
+            self._wake_up(now)
+            if chosen == 'sleepy':
+                self._spawn_particle('zzz', 214.0, 58.0)
+        return chosen
+
     def trigger_manual_expression(self, expr: str | None, now: float, duration: float = 6.0) -> None:
-        """Let the user preview/hold any interactive expression from the right-click menu."""
+        """Let the user preview/hold any interactive expression from the right-click menu or settings."""
         if not expr or expr == 'auto':
             self.manual_expr = None
             self.manual_expr_until = 0.0
-            self.angry_until = self.flustered_until = self.starry_until = 0.0
-            self.happy_until = self.wink_until = self.smug_until = self.celebrate_until = 0.0
+            self._clear_transient_expressions()
             self._wake_up(now)
             return
         if expr in self.EXPRESSION_NAMES:
@@ -807,27 +914,13 @@ class TypingCompanionRenderer:
             self.bob_spring.kick(-10.0)
 
     def on_pet_click(self, now: float) -> str:
-        """Single click pokes Bailong -> random playful expression (flustered, wink, smug, happy, starry) without immediate repeats!"""
-        pool = ('flustered', 'wink', 'smug', 'happy', 'starry')
-        last = getattr(self, '_last_click_expr', None)
-        choices = [e for e in pool if e != last] or list(pool)
-        chosen = random.choice(choices)
-        self._last_click_expr = chosen
+        """Single click pokes Bailong -> triggers configured click expression (default: non-repeating random)."""
         # Clear previous transient expression timers so every click immediately shows the newly rolled reaction.
-        self.angry_until = self.flustered_until = self.starry_until = self.celebrate_until = 0.0
-        self.happy_until = self.wink_until = self.smug_until = 0.0
+        self._clear_transient_expressions()
         self.pet_energy = 0.0
-        if chosen == 'flustered':
-            self.trigger_flustered(now, 2.4)
-        elif chosen == 'wink':
-            self.trigger_wink(now, 2.1)
-        elif chosen == 'smug':
-            self.trigger_smug(now, 2.2)
-        elif chosen == 'happy':
-            self.trigger_happy(now, 2.2)
-        else:
-            self.trigger_celebrate(now, 2.2)
-        return chosen
+        preset = self.trigger_expressions.get('click', 'random')
+        chosen = self.trigger_by_name(preset, now, 2.2)
+        return chosen or 'none'
 
     def on_head_stroke(self, dx: float, dy: float, now: float) -> bool:
         dist = math.hypot(dx, dy)
@@ -865,13 +958,13 @@ class TypingCompanionRenderer:
             self._cancel_idle_vignette(now)
             if not repeat:
                 self._burst_key_count += 1
-            if vk in (0x08, 0x2E):  # Backspace / Delete spam -> cute pouty angry Bailong (💢)!
+            if vk in (0x08, 0x2E):  # Backspace / Delete spam -> configured reaction (default cute pouty angry)!
                 self.backspace_timestamps = [t for t in self.backspace_timestamps if now - t < 2.2]
                 self.backspace_timestamps.append(now)
                 if len(self.backspace_timestamps) >= 7:
                     self.backspace_timestamps.clear()
                     self._burst_key_count = 0
-                    self.trigger_angry(now, 2.6)
+                    self.trigger_by_name(self.trigger_expressions.get('backspace_spam', 'angry'), now, 2.6)
 
         pk = self.deck.resolve_vk(vk)
         if pk is None:
@@ -1325,7 +1418,7 @@ class TypingCompanionRenderer:
             count = self._burst_key_count
             self._burst_key_count = 0
             if count >= 18 and not self.privacy_mode and random.random() < 0.50:
-                self.trigger_angry(now, 2.4)
+                self.trigger_by_name(self.trigger_expressions.get('burst_pause', 'angry'), now, 2.4)
 
         cutoff = now - 2.5
         while self.key_timestamps and self.key_timestamps[0] < cutoff:

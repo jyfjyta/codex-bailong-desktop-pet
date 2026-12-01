@@ -3,7 +3,7 @@ from PySide6.QtCore import Qt,QRectF,QPointF
 from PySide6.QtGui import QPainter,QColor,QPen
 from PySide6.QtWidgets import QWidget,QLabel,QVBoxLayout,QHBoxLayout,QTabWidget,QScrollArea,QFrame
 from compact_bubble import font,FONT_CSS,source_button,Announcement
-from reset_watch import pending_reset,schedule_text,account_reset_text
+from reset_watch import pending_reset,schedule_text,account_reset_text,system_reset_detail
 from ring_widgets import draw_metric_icon
 from quota_summary_data import quota_items,today_tokens
 
@@ -67,7 +67,7 @@ class DetailsTabs(QTabWidget):
                 card=self.card(quota,gtitle)
                 for item in quota_items(ag_groups[gkey]):
                     card.add_metric(item['name']+'剩余',item['display'],'bolt' if item['name']=='5小时' else 'calendar')
-                    detail_line=item['reset_text']+((' · '+account_reset_text(item['reset_at'])+'（北京时间）') if item['reset_at'] else '')
+                    detail_line=item['reset_text']+((' · '+system_reset_detail(item['reset_at'])) if item['reset_at'] else '')
                     card.text(detail_line,size=11,muted=True)
             card.text(bubble.quota_caption,size=11,warning=any(s in bubble.quota_caption for s in ('上次','不可用','待刷新','冷却')),muted=True)
         else:
@@ -77,7 +77,7 @@ class DetailsTabs(QTabWidget):
                 else:card.text('账户额度尚未提供，空轨道不代表 0%。',muted=True)
             for item in quota_items(bubble.windows):
                 card.add_metric(item['name']+'剩余',item['display'],'bolt' if item['name']=='5小时' else 'calendar')
-                detail_line=item['reset_text']+((' · '+account_reset_text(item['reset_at'])+'（北京时间）') if item['reset_at'] else '')
+                detail_line=item['reset_text']+((' · '+system_reset_detail(item['reset_at'])) if item['reset_at'] else '')
                 card.text(detail_line,size=11,muted=True)
             card.text(bubble.quota_caption,size=11,warning=any(s in bubble.quota_caption for s in ('上次','不可用','待刷新','冷却')),muted=True)
         card=self.card(quota,'额度与重置')
@@ -123,7 +123,7 @@ class DetailsTabs(QTabWidget):
         card.text('额外重置公告优先显示，预计剩余时间使用小时分钟；公告落实或检测到本机额度重置后恢复 Token 卡，可通过页签手动切换。公告不等于余额已到账。',muted=True)
         card.text('日报独立按钮打开。概览曲线按昨日24小时统计，书本换算使用累计 Token；模型页可筛选全部、近30天、近7天。',muted=True)
         card=self.card(legend,'设置与更新')
-        card.text('设置按面板、人物、Codex、素材、闲聊、维护分类。普通偏好需应用；刷新、素材下载和切换、更新安装等操作立即执行。',muted=True)
+        card.text('设置按面板、人物、打字、联动、素材、闲聊、维护分类。普通偏好需应用；刷新、素材下载和切换、更新安装等操作立即执行。',muted=True)
         card.text('自动更新只检查公开稳定版，不自动下载。轻量素材默认内置，高清可在素材页下载；纯程序更新可复用兼容素材。',muted=True)
         for layout in (quota,tokens,reset,legend):layout.addStretch()
         self.setCurrentIndex(self.keys.index(bubble.detail_tab) if bubble.detail_tab in self.keys else 0)

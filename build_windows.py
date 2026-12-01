@@ -99,6 +99,18 @@ def build(release_version: str | None = None, make_zip: bool = True) -> Path:
     except Exception as exc:
         print(f'警告：Qt 裁剪跳过（{exc}）')
 
+    # Ensure Qt/Python load bundled OpenSSL DLLs from the exe directory before System32/PATH/Anaconda.
+    try:
+        from bundled_tls import find_openssl_pair
+        pair = find_openssl_pair(bundle)
+        if pair is not None:
+            for dll in pair:
+                dst = bundle / dll.name
+                if dll.resolve() != dst.resolve() and not dst.exists():
+                    shutil.copy2(dll, dst)
+    except Exception as exc:
+        print(f'警告：OpenSSL DLL 复制跳过（{exc}）')
+
     for rel in DATA_DIRS:
         src = ROOT / rel
         if src.is_dir():

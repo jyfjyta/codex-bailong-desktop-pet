@@ -1,6 +1,7 @@
 """Unit & visual integration tests for Bailong Typing Companion v7 (dynamic KuroCat-style arms + compact BongoCat tilt)."""
 from __future__ import annotations
 
+import json
 import math
 import os
 import sys
@@ -383,6 +384,95 @@ class TypingCompanionTests(unittest.TestCase):
                 self.assertFalse(pet.is_typing_companion())
                 self.assertEqual((pet.x(), pet.y()), (parked_x, parked_y))
 
+                pet.close()
+            finally:
+                for pt in reversed(patches):
+                    pt.stop()
+
+    def test_typing_skin_import_fallback_and_trigger_customization(self) -> None:
+        from PIL import Image
+        from desktop import DesktopPet
+        from desktop_core import DEFAULTS
+        from typing_companion.renderer import TypingCompanionRenderer
+        from typing_companion.skins import import_skin, list_skins, resolve_skin
+
+        with tempfile.TemporaryDirectory() as folder:
+            tmp = Path(folder)
+            src_skin = tmp / 'custom_src'
+            src_skin.mkdir()
+            # Create a tiny valid custom idle sprite ONLY (partial pack)
+            Image.new('RGBA', (64, 64), (10, 200, 120, 255)).save(str(src_skin / 'bongo_body_idle.png'))
+            (src_skin / 'skin.json').write_text(
+                json.dumps({'name': '测试青龙娘', 'author': 'qa', 'body_size': 256}, ensure_ascii=False),
+                encoding='utf-8',
+            )
+            imported = import_skin(src_skin, state_dir=tmp)
+            self.assertFalse(imported['builtin'])
+            self.assertEqual(imported['name'], '测试青龙娘')
+            self.assertEqual([s['id'] for s in list_skins(state_dir=tmp)][0], 'bailong')
+            self.assertEqual(resolve_skin(imported['id'], state_dir=tmp)['name'], '测试青龙娘')
+
+            renderer = TypingCompanionRenderer()
+            self.assertTrue(renderer.set_skin(imported['id'], imported['dir'], imported['meta']))
+            raw = renderer._ensure_raw_images()
+            self.assertFalse(raw['bongo_body_idle'].isNull())
+            # Partial custom pack falls back to custom idle, NOT Bailong's face or split eye layers
+            self.assertEqual(raw['bongo_body_happy'].size().width(), 64)
+            self.assertTrue(raw['bongo_irises'].isNull())
+            self.assertFalse(raw['bongo_paw_l'].isNull())
+
+            # Trigger expression customization works across triggers
+            renderer.set_trigger_expressions({
+                **DEFAULTS['tc_trigger_expressions'],
+                'click': 'starry',
+                'head_stroke': 'none',
+                'backspace_spam': 'happy',
+                'burst_pause': 'wink',
+            })
+            now = 200.0
+            self.assertEqual(renderer.on_pet_click(now), 'starry')
+            self.assertEqual(renderer.choose_expression(now + 0.1), 'starry')
+            renderer.on_pet_click(now)  # clears starry cleanly too
+            renderer.pet_energy = 0.8
+            # head_stroke set to 'none' -> does NOT trigger happy when petted
+            self.assertNotEqual(renderer.choose_expression(now + 3.0), 'happy')
+            # backspace spam triggers customized 'happy' instead of default 'angry'
+            for k in range(7):
+                renderer.on_key_down(0x08, now + 4.0 + k * 0.05)
+            self.assertEqual(renderer.choose_expression(now + 4.5), 'happy')
+
+            # Settings UI 「打字」 page exposes skins + triggers and applies cleanly
+            patches = [
+                patch('enhanced.CONFIG', tmp / 'settings.json'),
+                patch('enhanced.STATE_DIR', tmp),
+                patch('desktop.CONFIG', tmp / 'settings.json'),
+                patch('desktop.STATE_DIR', tmp),
+                patch('desktop_settings.autostart_enabled', return_value=False),
+                patch('codex_startup.enabled', return_value=False),
+                patch('typing_companion.skins.skins_dir', return_value=tmp / 'typing-skins'),
+            ]
+            for pt in patches:
+                pt.start()
+            try:
+                pet = DesktopPet(monitor=False)
+                pet.open_settings()
+                self.app.processEvents()
+                s = pet.settings_dialog
+                s.build_page(2)
+                self.app.processEvents()
+                self.assertEqual(s.tabs.tabText(2), '打字')
+                skin_idx = s.tc_skin_combo.findData(imported['id'])
+                self.assertGreater(skin_idx, 0)
+                s.tc_skin_combo.setCurrentIndex(skin_idx)
+                bs_combo = s.tc_trigger_combos['backspace_spam']
+                bs_combo.setCurrentIndex(bs_combo.findData('smug'))
+                self.app.processEvents()
+                s.apply()
+                self.app.processEvents()
+                self.assertEqual(pet.settings['tc_skin'], imported['id'])
+                self.assertEqual(pet.settings['tc_trigger_expressions']['backspace_spam'], 'smug')
+                self.assertEqual(pet.typing_companion.renderer.skin_id, imported['id'])
+                self.assertEqual(pet.typing_companion.renderer.trigger_expressions['backspace_spam'], 'smug')
                 pet.close()
             finally:
                 for pt in reversed(patches):

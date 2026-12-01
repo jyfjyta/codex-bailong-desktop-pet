@@ -7,6 +7,7 @@ import queue
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -165,6 +166,44 @@ class WindowsAntigravityAdapterTests(unittest.TestCase):
         self.assertEqual(mac_cmd[0], '/bin/bash')
         self.assertIn(ag.AGY_INSTALL_URL_UNIX, mac_cmd[-1])
         self.assertIn(ag.AGY_INSTALL_URL_UNIX, ag.install_agy_cli_display('darwin'))
+
+    def test_upstream_cherry_picked_fixes_behavior(self):
+        import sqlite3
+        from contextlib import closing
+        import enhanced_core
+        import reset_watch
+        import token_calendar
+
+        # 1) reset_watch.system_reset_detail uses OS timezone instead of hardcoded Beijing
+        txt = reset_watch.system_reset_detail(time.time() + 3600)
+        self.assertIn('下次 ', txt)
+        self.assertIn('（', txt)
+
+        # 2) enhanced_core ignores late tool item_completed after task_complete on the same turn
+        reducer = enhanced_core.ActivityReducer()
+        reducer.apply('s1', {'timestamp': '2026-12-01T10:00:00Z', 'type': 'event_msg', 'payload': {'type': 'task_started', 'turn_id': 't1'}})
+        reducer.apply('s1', {'timestamp': '2026-12-01T10:00:02Z', 'type': 'event_msg', 'payload': {'type': 'task_complete', 'turn_id': 't1'}})
+        late = reducer.apply('s1', {'timestamp': '2026-12-01T10:00:03Z', 'type': 'event_msg', 'payload': {'type': 'item_completed', 'turn_id': 't1', 'item': {'type': 'CommandExecution', 'status': 'completed'}}})
+        self.assertEqual(late, [])
+        self.assertTrue(reducer.sessions['s1'].done)
+
+        # 3) token_analytics continuation log deduplicates inherited total_tokens on first event
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / 'codex'
+            sess = home / 'sessions' / '2026' / '12' / '01'
+            sess.mkdir(parents=True)
+            rollout = sess / 'rollout-page2.jsonl'
+            rollout.write_text('\n'.join([
+                json.dumps({'timestamp': '2026-12-01T10:00:00Z', 'type': 'session_meta', 'payload': {'id': 'sid-1', 'history_base': {'thread_id': 'th-1'}}}),
+                json.dumps({'timestamp': '2026-12-01T10:00:01Z', 'type': 'event_msg', 'payload': {'type': 'token_count', 'info': {'total_token_usage': {'total_tokens': 10500, 'input_tokens': 8400, 'output_tokens': 2100}, 'last_token_usage': {'total_tokens': 500, 'input_tokens': 400, 'output_tokens': 100}}}}),
+                json.dumps({'timestamp': '2026-12-01T10:00:02Z', 'type': 'event_msg', 'payload': {'type': 'token_count', 'info': {'total_token_usage': {'total_tokens': 10800, 'input_tokens': 8600, 'output_tokens': 2200}}}}),
+            ]) + '\n', encoding='utf-8')
+            idx = token_calendar.TokenUsageIndex(root / 'usage.sqlite3', home=home)
+            with closing(idx.connect()) as db, db:
+                idx.scan_file(db, rollout, lambda: False)
+                total = db.execute('SELECT COALESCE(SUM(tokens),0) FROM usage').fetchone()[0]
+                self.assertEqual(total, 800)
 
 
 if __name__ == '__main__':

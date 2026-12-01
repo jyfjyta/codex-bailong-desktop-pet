@@ -36,6 +36,26 @@ def account_reset_text(value,now=None):
     now=time.time() if now is None else now
     return ('重置时间已到 · 待刷新' if stamp<=now else '下次 '+local_time(stamp))
 
+def system_reset_detail(value,now=None):
+    """Format reset time in the operating system's local timezone with timezone label."""
+    stamp=epoch(value)
+    if stamp is None:return '下次重置：未提供'
+    now=time.time() if now is None else now
+    if stamp<=now:return '重置时间已到 · 待刷新'
+    try:
+        dt=datetime.fromtimestamp(stamp).astimezone()
+        tz=(dt.tzname() or '').strip()
+        if not tz:
+            off=dt.utcoffset()
+            if off is not None:
+                mins=int(off.total_seconds()//60)
+                sign='+' if mins>=0 else '-'
+                mins=abs(mins)
+                tz=f'UTC{sign}{mins//60:02d}:{mins%60:02d}'
+        return f'下次 {dt:%m/%d %H:%M}'+(f'（{tz}）' if tz else '')
+    except (ValueError,OSError,OverflowError):
+        return account_reset_text(value,now)
+
 def normalized_item(item,scheduled=False):
     if not isinstance(item,dict):return None
     stamp=epoch(item.get('announced_at'))

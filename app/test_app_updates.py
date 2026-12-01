@@ -153,4 +153,47 @@ class ControllerTests(unittest.TestCase):
             try:c.configure(True);self.assertTrue(c.initial.isActive());c.configure(False);self.assertFalse(c.initial.isActive());self.assertFalse(c.timer.isActive());self.assertFalse(c.install_requested)
             finally:c.shutdown();c.deleteLater();APP.processEvents()
 
+    def test_fork_repo_dmg_and_portable_zip_staging(self):
+        from material_store import MaterialStore
+        self.assertEqual(REPOSITORY,'jyfjyta/codex-bailong-desktop-pet')
+        # Classic animation store still stays pointed at upstream Wunsch2048
+        self.assertIn('Wunsch2048/codex-bailong-desktop-pet',
+            __import__('inspect').getsource(MaterialStore.ensure))
+
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            # 1) macOS DMG release + .sha256 single-file checksum fallback
+            dmg_bytes=b'UDIF-DMG-PAYLOAD'*64
+            dmg_sha=hashlib.sha256(dmg_bytes).hexdigest()
+            dmg_name='bailong-desktop-pet-1.0.9-macos-arm64.dmg'
+            dmg_rel_json=dict(
+                tag_name='v1.0.9',draft=False,prerelease=False,body='mac update',
+                assets=[
+                    dict(name=dmg_name,size=len(dmg_bytes),state='uploaded',digest=None,
+                         browser_download_url=f'https://github.com/{REPOSITORY}/releases/download/v1.0.9/{dmg_name}'),
+                    dict(name=dmg_name+'.sha256',size=80,state='uploaded',
+                         browser_download_url=f'https://github.com/{REPOSITORY}/releases/download/v1.0.9/{dmg_name}.sha256'),
+                ],
+            )
+            rel_dmg=ensure_checksum(parse_release(dmg_rel_json,platform='darwin'),
+                opener=lambda u,h=None:Response(f'{dmg_sha}  {dmg_name}\n'.encode()))
+            self.assertEqual(rel_dmg.kind,'dmg')
+            staged_dmg=stage_installer(rel_dmg,root/'dmg_cache',opener=lambda u,h=None:Response(dmg_bytes))
+            self.assertEqual(staged_dmg.read_bytes(),dmg_bytes)
+
+            # 2) Windows portable ZIP (top-level folder wrapping BailongEnhanced.exe + _internal DLL)
+            pbuf=io.BytesIO()
+            with zipfile.ZipFile(pbuf,'w',zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr('bailong-desktop-pet-1.0.9-windows-x64/BailongEnhanced.exe',b'MZportable-bin')
+                zf.writestr('bailong-desktop-pet-1.0.9-windows-x64/_internal/runtime.dll',b'DLL-DATA')
+            pbytes=pbuf.getvalue()
+            psha=hashlib.sha256(pbytes).hexdigest()
+            win_rel_json=payload('1.0.9',digest=psha)
+            rel_win=replace(parse_release(win_rel_json,platform='win32'),size=len(pbytes),sha256=psha)
+            staged_exe=stage_installer(rel_win,root/'win_cache',opener=lambda u,h=None:Response(pbytes))
+            self.assertEqual(staged_exe.name,'BailongEnhanced.exe')
+            self.assertEqual(staged_exe.read_bytes(),b'MZportable-bin')
+            self.assertEqual((staged_exe.parent/'_internal'/'runtime.dll').read_bytes(),b'DLL-DATA')
+
+
 if __name__=='__main__':unittest.main()

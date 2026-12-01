@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to create or update (e.g. v1.0.2)'
+        description: 'Release tag to create or update (e.g. v1.0.3)'
         required: true
-        default: 'v1.0.2'
+        default: 'v1.0.3'
       release_version:
-        description: 'Artifact version label (e.g. 1.0.2)'
+        description: 'Artifact version label (e.g. 1.0.3)'
         required: true
-        default: '1.0.2'
+        default: '1.0.3'
 
 permissions:
   contents: write
@@ -102,6 +102,7 @@ jobs:
           MAC_SHA=$(find dist/macos -name '*.dmg.sha256' | head -n 1)
           WIN_NAME=$(basename "$WIN_ZIP")
           MAC_NAME=$(basename "$MAC_DMG")
+          cat "$WIN_SHA" "$MAC_SHA" > SHA256SUMS.txt
 
           cat > release-notes.md <<'EOF'
           ## 项目来源与致谢
@@ -110,18 +111,26 @@ jobs:
 
           ---
 
-          ## 双端正式版亮点（macOS Apple Silicon + Windows 10/11 x64）
+          ## v1.0.3 核心升级亮点
 
-          ### 1. Live2D Q版打字伴侣（已内置全部 48 个静态资源，开箱即用）
-          - 180° 65% 机械键盘与鼠标垫实时同步真实按键与屏幕光标（纯被动监听，不记录按键内容）。
-          - **全新 Q 版原创拖拽与物理摆荡**：提起时平滑切入「护食死抱迷你键盘」全身立绘，60fps 真欠阻尼钟摆惯性摆荡（急停自然回荡），快速反复急晃触发龙角上方 3D 晕眩小星星，松手桌角扬起落地灰尘。
-          - **屏幕边缘磁吸偷看（参考 KuroCat）**：拖至屏幕最左/最右外边缘实时预览并磁吸贴边（多屏交界不误吸），桌板自动隐去，侧头探出并双爪扒边追踪鼠标，悬停再探头、摸头/单击正常互动、向内拉出立即恢复敲键盘。
-          - **丰富表情与微动细节**：摸头开心笑眼 + 摸脸眨眼渐进腮红、单击不重复随机切换 5 种俏皮表情、狂按退格 7 次 / 连续敲击 18+ 键停手 0.9 秒（50% 概率）触发奶凶生气、输密码自动捂眼防窥、AI 任务完成冒星星眼、闲置歪头/打盹小剧场与 4 档智能节能帧率。
+          ### 1. 「打字」独立设置页 + 自定义触发条件表情 + 形象扩展口
+          - 新增 **设置 → 打字** 专属页签，收纳打字伴侣全部开关、**自定义触发条件表情**（单击/摸头/摸脸/连按退格/连打停顿/急晃/AI 完成与出错均可自由选表情）与实时预览按钮；
+          - **支持扩展打字形象**：预留 `typing-skins` 形象扩展目录与一键导入入口（准备 `bongo_body_idle.png` 与 `skin.json` 即可接入自定义立绘）；
+          - **联动平台切换融入 AI 联动页内**：取消设置顶部常驻切换条，界面更清爽。
 
-          ### 2. Codex ↔ Antigravity / Gemini 双源联动 + `agy` CLI 实时 4 项额度同步
-          - 设置页顶部一键切换 **Codex** 与 **Antigravity Desktop**；
-          - **地球快捷功能键智能联动**：切换为 Antigravity / Gemini 额度后，地球图标提示自动变为「Gemini 网页」，点击直接打开 Gemini（`https://gemini.google.com/app?pli=1`）；切回 Codex 保持打开 ChatGPT，自定义网页优先保留。
-          - 接入 Antigravity 本机日志与官方 Hooks（带 2.5 秒防抖与后台运行任务追踪）+ 后台静默获取真实 4 项剩余额度百分比。
+          ### 2. 应用内更新切换至本二开仓库（macOS + Windows 双端支持）
+          - 软件更新源正式指向本项目仓库 `jyfjyta/codex-bailong-desktop-pet`（经典白龙动画包仍保留从原作者公开仓库按需下载）；
+          - **Windows** 支持下载免安装 ZIP 校验解压并自动替换重启；**macOS** 解除限制，支持检查与校验下载 `.dmg` 后自动打开安装镜像。
+
+          ### 3. 同步精选原作者（v1.6 ~ v1.10）稳定性与显示修复
+          - 额度详情与重置时间改按 **系统本地时区** 显示（含夏令时/时区标识）；
+          - 修复 Codex 分页续写日志重复统计历史 Token、任务完成后迟到工具记录误判回忙碌的问题；
+          - Windows 新增远控/改缩放后防越界自动校准、置顶时人物与卡片保持同层不抢焦点，以及随包 OpenSSL 冲突启动保护；
+          - **Antigravity 额度卡片支持一键安装/登录 `agy` CLI**：额度受限时点击「账户额度」卡片即可后台安装官方 CLI 并同步实时剩余%。
+
+          ### 4. Live2D Q 版打字伴侣 & 边缘磁吸偷看
+          - 180° 65% 机械键盘实时同步按键与光标（默认启用打字伴侣），提起「抱键盘」60fps 欠阻尼钟摆摆荡、屏幕左右外缘磁吸偷看、输密码捂眼防窥、三连点隐身；
+          - 地球快捷功能键随 Antigravity / Gemini 额度智能切换直达 Gemini 网页。
 
           ---
 
@@ -140,12 +149,12 @@ jobs:
           sed -i "s|__WIN_NAME__|${WIN_NAME}|g; s|__MAC_NAME__|${MAC_NAME}|g" release-notes.md
 
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload "$TAG" --clobber "$WIN_ZIP" "$WIN_SHA" "$MAC_DMG" "$MAC_SHA" --repo "${{ github.repository }}"
-            gh release edit "$TAG" --title "${TAG} · macOS & Windows 双端正式版（打字伴侣 + Antigravity 实时额度）" --notes-file release-notes.md --latest --repo "${{ github.repository }}"
+            gh release upload "$TAG" --clobber "$WIN_ZIP" "$WIN_SHA" "$MAC_DMG" "$MAC_SHA" SHA256SUMS.txt --repo "${{ github.repository }}"
+            gh release edit "$TAG" --title "${TAG} · macOS & Windows 双端正式版（打字伴侣自定义形象 + 双端自更新）" --notes-file release-notes.md --latest --repo "${{ github.repository }}"
           else
-            gh release create "$TAG" "$WIN_ZIP" "$WIN_SHA" "$MAC_DMG" "$MAC_SHA" \
+            gh release create "$TAG" "$WIN_ZIP" "$WIN_SHA" "$MAC_DMG" "$MAC_SHA" SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
-              --title "${TAG} · macOS & Windows 双端正式版（打字伴侣 + Antigravity 实时额度）" \
+              --title "${TAG} · macOS & Windows 双端正式版（打字伴侣自定义形象 + 双端自更新）" \
               --notes-file release-notes.md \
               --latest
           fi
