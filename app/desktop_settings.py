@@ -3,7 +3,7 @@ import copy
 import threading
 from PySide6.QtCore import Qt,QThread,Signal,QUrl
 from PySide6.QtGui import QShortcut,QKeySequence,QDesktopServices
-from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QGridLayout,QFormLayout,QTabWidget,QTabBar,QStackedWidget,QWidget,
+from PySide6.QtWidgets import (QApplication,QDialog,QVBoxLayout,QHBoxLayout,QGridLayout,QFormLayout,QTabWidget,QTabBar,QStackedWidget,QWidget,
     QCheckBox,QDoubleSpinBox,QPlainTextEdit,QPushButton,QComboBox,QLabel,QFileDialog,QMessageBox,QScrollArea,QLineEdit)
 from desktop_core import DEFAULTS,VERSION
 from desktop_services import autostart_enabled,set_autostart,import_character,validate_character,all_items
@@ -206,20 +206,30 @@ class SettingsDialog(QDialog):
         self.check(typing,'tc_key_bubbles','敲击键盘弹出按键气泡')
         self.check(typing,'tc_privacy_guard','输入密码时自动捂眼防窥')
         self.check(typing,'tc_codex_autotype','AI 工作中自动代打键盘')
+        self.check(typing,'tc_mouse_mirror','鼠标移动镜像（面向自己反向跟随）')
+        self.check(typing,'tc_edge_snap_lr','边缘吸附：左右屏幕边缘磁吸偷看')
+        self.check(typing,'tc_edge_snap_tb','边缘吸附：上下屏幕边缘磁吸偷看')
         perm_btn=QPushButton('修复/重连键盘输入监控权限…')
         perm_btn.clicked.connect(lambda:pet.ensure_typing_companion().reconnect_permissions())
         typing.addRow(perm_btn)
 
-        self.section(typing,'打字形象（支持扩展新形象）','选择打字伴侣形象，或导入自制透明 PNG 形象包；缺省表情自动复用待机图。')
+        self.section(typing,'打字形象（内置双角色 · 支持自制导入）','切换内置「白龙娘 / 星空猫娘」，或直接导入单张立绘图（自动抠图对齐）/ 多表情形象文件夹；支持复制 V6 风格 AI 提示词。')
         self.tc_skin_combo=QComboBox();self.tc_skin_combo.setObjectName('tc_skin_combo');self.tc_skin_combo.setAccessibleName('打字形象')
         typing.addRow('当前打字形象',self.tc_skin_combo)
         self.fields['tc_skin']=self.tc_skin_combo;self.field_tabs['tc_skin']=2;self.field_titles['tc_skin']='打字形象'
-        self.tc_skin_combo.currentIndexChanged.connect(lambda:self.edited('tc_skin'))
-        skin_row=QWidget();skin_btns=QHBoxLayout(skin_row);skin_btns.setContentsMargins(0,0,0,0)
-        for btn_name,title,slot in [('import_tc_skin','导入打字形象…',self.import_typing_skin),('open_tc_skins_dir','打开形象目录',self.open_typing_skins_folder),('refresh_tc_skins','刷新列表',lambda:self.refresh_typing_skins())]:
-            btn=QPushButton(title);btn.setObjectName(btn_name);btn.clicked.connect(slot);skin_btns.addWidget(btn)
-        typing.addRow(skin_row)
-        skin_note=QLabel('提示：新形象只需准备 skin.json 与 bongo_body_idle.png（可选各表情立绘与爪子贴图），放在形象目录内即可识别并随时切换。')
+        self.tc_skin_combo.currentIndexChanged.connect(lambda:self._on_tc_skin_changed())
+
+        skin_btn_box=QWidget();skin_btn_col=QVBoxLayout(skin_btn_box);skin_btn_col.setContentsMargins(0,0,0,0);skin_btn_col.setSpacing(6)
+        row1=QWidget();hb1=QHBoxLayout(row1);hb1.setContentsMargins(0,0,0,0);hb1.setSpacing(6)
+        for btn_name,title,slot in [('import_tc_skin_image','导入单图角色…',self.import_typing_skin_image),('import_tc_skin','导入形象文件夹…',self.import_typing_skin)]:
+            btn=QPushButton(title);btn.setObjectName(btn_name);btn.clicked.connect(slot);hb1.addWidget(btn)
+        row2=QWidget();hb2=QHBoxLayout(row2);hb2.setContentsMargins(0,0,0,0);hb2.setSpacing(6)
+        for btn_name,title,slot in [('copy_tc_prompt','复制 AI 生图提示词',self.copy_typing_prompt),('open_tc_skins_dir','打开形象目录',self.open_typing_skins_folder),('remove_tc_skin','删除所选形象',self.remove_typing_skin)]:
+            btn=QPushButton(title);btn.setObjectName(btn_name);btn.clicked.connect(slot);hb2.addWidget(btn)
+            if btn_name=='remove_tc_skin':self.remove_tc_skin_btn=btn
+        skin_btn_col.addWidget(row1);skin_btn_col.addWidget(row2)
+        typing.addRow(skin_btn_box)
+        skin_note=QLabel('提示：导入单张白底/透明底胸像（PNG/JPG/WebP）会自动抠图并对齐键盘；多表情目录支持 idle/happy/wink/angry 等短文件名、bongo_body_*.png 或 Antigravity-Star-Suite。')
         skin_note.setWordWrap(True);skin_note.setStyleSheet(f'font-size:11px;color:{MUTED};');typing.addRow(skin_note)
 
         self.section(typing,'触发条件与表情自定义','为点击、摸头、连打停顿、拖拽晃动或 AI 任务事件指定触发的表情；修改后点击“应用”生效。')
@@ -350,10 +360,12 @@ class SettingsDialog(QDialog):
     def build_page_4(self):
         pet=self.pet
         library=self.tab('角色与素材')
-        if hasattr(pet,'materials'):
-            self.section(library,'内置白龙画质','素材与程序独立；下载和切换立即执行，不属于设置草稿。')
-            from material_controller import MaterialPanel
-            self.material_panel=MaterialPanel(pet.materials);library.addRow(self.material_panel)
+        self.section(library,'在线角色商店','按需下载经典白龙动画包或扩展模型娘动作包；下载与切换立即生效，不属于设置草稿。')
+        from pet_store_ui import PetStorePanel
+        self.pet_store_panel=PetStorePanel(pet,on_installed=self._on_store_installed,on_switch=self._switch_character_key,on_removed=self._on_store_removed,parent=self)
+        library.addRow(self.pet_store_panel)
+        if self.pet_store_panel.material_panel is not None:
+            self.material_panel=self.pet_store_panel.material_panel
         self.section(library,'角色资源','切换、导入和预览立即执行；预览始终静音。')
         self.characters=QComboBox();library.addRow('当前角色',self.characters)
         button=QPushButton('切换到所选角色');button.clicked.connect(self.switch_character);library.addRow(button)
@@ -554,6 +566,16 @@ class SettingsDialog(QDialog):
             if ag:
                 self._refresh_ag_hooks_ui()
                 if hasattr(self,'ag_health_panel'):self._sync_ag_health_panel(self.pet.connection_health.snapshot())
+    def _tc_skin_builtin_map(self):
+        return dict(getattr(self,'_tc_skin_is_builtin',{}))
+    def _sync_remove_tc_skin_btn(self):
+        btn=getattr(self,'remove_tc_skin_btn',None)
+        if btn is None or not hasattr(self,'tc_skin_combo'):return
+        sid=self.tc_skin_combo.currentData()
+        btn.setEnabled(bool(sid) and not self._tc_skin_builtin_map().get(sid,True))
+    def _on_tc_skin_changed(self):
+        self._sync_remove_tc_skin_btn()
+        self.edited('tc_skin')
     def refresh_typing_skins(self,target_skin=None):
         if not hasattr(self,'tc_skin_combo'):return
         from typing_companion.skins import list_skins
@@ -565,15 +587,32 @@ class SettingsDialog(QDialog):
                 if self.draft is not None:selected=self.draft.values.get('tc_skin',self.pet.settings.get('tc_skin',DEFAULTS['tc_skin']))
                 else:selected=self.tc_skin_combo.currentData() or self.pet.settings.get('tc_skin',DEFAULTS['tc_skin'])
             self.tc_skin_combo.clear()
+            builtin_map={}
             for item in list_skins():
                 label=item['name'] if item['builtin'] else f"{item['name']}（{item['id']}）"
                 self.tc_skin_combo.addItem(label,item['id'])
+                builtin_map[item['id']]=bool(item.get('builtin'))
+            self._tc_skin_is_builtin=builtin_map
             idx=self.tc_skin_combo.findData(selected)
             self.tc_skin_combo.setCurrentIndex(idx if idx>=0 else 0)
+            self._sync_remove_tc_skin_btn()
         finally:
             self._writing_widgets=prev_writing
+    def import_typing_skin_image(self):
+        source,_=QFileDialog.getOpenFileName(self,'选择自制打字伴侣单图（支持白底自动抠图对齐）','','图片文件 (*.png *.jpg *.jpeg *.webp)')
+        if not source:return
+        try:
+            from typing_companion.skins import import_skin_image
+            skin=import_skin_image(source)
+            self.refresh_typing_skins(skin['id'])
+            if self.draft is not None:
+                self.draft.set('tc_skin',skin['id'])
+                self.update_draft_state()
+            self.status.setText(f"已从单图导入打字形象「{skin['name']}」，点击“应用”即可切换使用。")
+        except (OSError,ValueError) as error:
+            self.status.setText('单图导入失败：'+str(error))
     def import_typing_skin(self):
-        source=QFileDialog.getExistingDirectory(self,'选择包含 bongo_body_idle.png / skin.json 的打字形象文件夹')
+        source=QFileDialog.getExistingDirectory(self,'选择包含 idle / bongo_body_idle.png / Antigravity-Star-Suite 的形象文件夹')
         if not source:return
         try:
             from typing_companion.skins import import_skin
@@ -585,6 +624,27 @@ class SettingsDialog(QDialog):
             self.status.setText(f"已导入打字形象「{skin['name']}」，点击“应用”即可切换使用。")
         except (OSError,ValueError) as error:
             self.status.setText('导入打字形象失败：'+str(error))
+    def copy_typing_prompt(self):
+        from typing_companion.skins import STYLE_PROMPT_TEMPLATE
+        cb=QApplication.clipboard()
+        if cb is not None:cb.setText(STYLE_PROMPT_TEMPLATE)
+        self.status.setText('已复制白龙 V6 同款糯米团子风 AI 生图提示词（中英双语），可直接粘贴到生图工具。')
+    def remove_typing_skin(self):
+        if not hasattr(self,'tc_skin_combo'):return
+        sid=self.tc_skin_combo.currentData()
+        if not sid:return
+        try:
+            from typing_companion.skins import BUILTIN_SKIN_ID,remove_skin
+            remove_skin(sid)
+            if self.pet.settings.get('tc_skin')==sid:
+                self.pet.apply_settings({'tc_skin':BUILTIN_SKIN_ID})
+            if self.draft is not None and self.draft.values.get('tc_skin')==sid:
+                self.draft.set('tc_skin',BUILTIN_SKIN_ID)
+                self.update_draft_state()
+            self.refresh_typing_skins(BUILTIN_SKIN_ID)
+            self.status.setText('已删除自定义打字形象。')
+        except (OSError,ValueError) as error:
+            self.status.setText('删除失败：'+str(error))
     def open_typing_skins_folder(self):
         from typing_companion.skins import ensure_skins_guide
         folder=ensure_skins_guide()
@@ -689,9 +749,23 @@ class SettingsDialog(QDialog):
         for group,items in self.pet.action_groups().items():
             for item in items:self.actions.addItem(group+' / '+item.get('name',item['id']),item)
         self.library_status.setText(f'当前 {len(all_items(self.pet.manifest))} 段素材；缺省类别使用待机或现有动作回退。')
+    def _switch_character_key(self,key):
+        if not key:return
+        try:
+            self.pet.switch_character(key)
+            self.refresh_library()
+            if self.draft is not None:self.sync_from_pet()
+        except (OSError,ValueError,KeyError) as error:
+            self.library_status.setText('切换失败：'+str(error))
+    def _on_store_installed(self,key):
+        self.refresh_library()
+        idx=self.characters.findData(key)
+        if idx>=0:self.characters.setCurrentIndex(idx)
+    def _on_store_removed(self,key):
+        self.refresh_library()
+        if self.draft is not None:self.sync_from_pet()
     def switch_character(self):
-        try:self.pet.switch_character(self.characters.currentData());self.refresh_library()
-        except (OSError,ValueError,KeyError) as error:self.library_status.setText('切换失败：'+str(error))
+        self._switch_character_key(self.characters.currentData())
     def preview(self):
         item=self.actions.currentData()
         if item:self.pet.choose(item,interactive=False,manual=True)

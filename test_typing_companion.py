@@ -478,6 +478,341 @@ class TypingCompanionTests(unittest.TestCase):
                 for pt in reversed(patches):
                     pt.stop()
 
+    def test_import_antigravity_star_suite_and_switch_store_character(self) -> None:
+        from PIL import Image
+        from desktop import DesktopPet
+        from typing_companion.skins import import_skin
+
+        with tempfile.TemporaryDirectory() as folder:
+            tmp = Path(folder)
+            src = tmp / 'Antigravity-Star-Suite'
+            frames = src / 'frames'
+            frames.mkdir(parents=True)
+            (src / 'manifest.json').write_text(json.dumps({
+                'id': 'gemini-star-v1',
+                'name': 'Gemini Star',
+                'author': 'Community',
+                'frames': {
+                    'idle': 'frames/idle.png',
+                    'blink': 'frames/blink.png',
+                    'proud': 'frames/proud-v3.png',
+                    'sad': 'frames/sad-v3.png',
+                },
+            }), encoding='utf-8')
+            for fname, color in (
+                ('idle.png', (120, 130, 245, 255)),
+                ('blink.png', (130, 140, 245, 255)),
+                ('proud-v3.png', (245, 160, 220, 255)),
+                ('sad-v3.png', (110, 120, 200, 255)),
+            ):
+                canvas = Image.new('RGBA', (686, 573), (0, 0, 0, 0))
+                patch_box = Image.new('RGBA', (400, 400), color)
+                canvas.paste(patch_box, (143, 80))
+                canvas.save(frames / fname, 'PNG')
+
+            skin = import_skin(src, state_dir=tmp)
+            self.assertEqual(skin['id'], 'gemini-star-v1')
+            skin_dir = Path(skin['dir'])
+            for expected in (
+                'bongo_body_idle.png',
+                'bongo_body_blink.png',
+                'bongo_body_happy.png',
+                'bongo_body_smug.png',
+                'bongo_body_starry.png',
+                'bongo_body_flustered.png',
+                'bongo_body_sleepy.png',
+            ):
+                p = skin_dir / expected
+                self.assertTrue(p.is_file(), f'missing {expected}')
+                with Image.open(p) as out:
+                    self.assertEqual(out.size, (512, 512))
+                    # Bottom-aligned: row 510 should contain opaque pixels
+                    self.assertGreater(out.getpixel((256, 510))[3], 0)
+
+            # Switching to an online store / custom character auto-disables typing companion overlay
+            char_dir = tmp / 'characters' / 'aboutme-gpt-pet'
+            char_dir.mkdir(parents=True)
+            img = Image.new('RGBA', (64, 36), (120, 180, 255, 255))
+            sheet = char_dir / 'idle.webp'
+            img.save(sheet, 'WEBP', lossless=True)
+            (char_dir / '素材清单.json').write_text(json.dumps({
+                'character': 'GPT 动作包',
+                'idle': {
+                    'id': 'idle',
+                    'name': '待机',
+                    'file': 'idle.webp',
+                    'durationMs': 500,
+                    'spritesheet': {'frameWidth': 64, 'frameHeight': 36, 'columns': 1, 'rows': 1, 'frameCount': 1, 'fps': 12},
+                },
+            }, ensure_ascii=False), encoding='utf-8')
+            patches = [
+                patch('enhanced.CONFIG', tmp / 'settings.json'),
+                patch('enhanced.STATE_DIR', tmp),
+                patch('desktop.CONFIG', tmp / 'settings.json'),
+                patch('desktop.STATE_DIR', tmp),
+            ]
+            for pt in patches:
+                pt.start()
+            try:
+                pet = DesktopPet(monitor=False)
+                self.assertTrue(pet.settings['typing_companion'])
+                pet.switch_character('aboutme-gpt-pet')
+                self.assertFalse(pet.settings['typing_companion'])
+                self.assertTrue(pet.settings['character_visible'])
+                pet.close()
+            finally:
+                for pt in reversed(patches):
+                    pt.stop()
+
+    def test_mouse_mirror_toggle_and_four_edge_snap_switches(self) -> None:
+        from PySide6.QtCore import QRect
+        from desktop import DesktopPet
+
+        self.assertIs(DEFAULTS['tc_mouse_mirror'], True)
+        self.assertIs(DEFAULTS['tc_edge_snap_lr'], True)
+        self.assertIs(DEFAULTS['tc_edge_snap_tb'], False)
+
+        # Renderer mouse mirror vs direct follow produce opposite delta relative to center
+        r = TypingCompanionRenderer()
+        r.on_mouse_move(0.0, 0.0, 1.0)
+        r.mouse_mirror = True
+        mx_mir, my_mir = r._mouse_local_pos()
+        r.mouse_mirror = False
+        mx_dir, my_dir = r._mouse_local_pos()
+        self.assertGreater(mx_mir, r.deck.MOUSE_LOCAL_X)
+        self.assertLess(mx_dir, r.deck.MOUSE_LOCAL_X)
+        self.assertGreater(my_mir, r.deck.MOUSE_LOCAL_Y)
+        self.assertLess(my_dir, r.deck.MOUSE_LOCAL_Y)
+
+        # Render & hit-test 'top' and 'bottom' edge peeks cleanly
+        img = QImage(COMPANION_W * 2, COMPANION_H * 2, QImage.Format.Format_RGBA8888)
+        p = QPainter(img)
+        for edge_name, hit_pt, miss_pt in (
+            ('top', (COMPANION_W * 0.5, 24.0), (COMPANION_W * 0.5, COMPANION_H - 20.0)),
+            ('bottom', (COMPANION_W * 0.5, COMPANION_H - 24.0), (COMPANION_W * 0.5, 20.0)),
+        ):
+            r.reset_transient(10.0)
+            r.set_peek_edge(edge_name, 10.1)
+            for i in range(25):
+                r.step(10.1 + (i + 1) * 0.016, 0.016)
+            self.assertEqual(r.peek_edge, edge_name)
+            self.assertTrue(r.hit_test(hit_pt[0], hit_pt[1], COMPANION_W, COMPANION_H))
+            self.assertFalse(r.hit_test(miss_pt[0], miss_pt[1], COMPANION_W, COMPANION_H))
+            r.paint(p, QRectF(0, 0, COMPANION_W * 2, COMPANION_H * 2), 2.0, 10.6)
+        p.end()
+
+        # Settings UI switches + DesktopPet 4-combination edge gating + axis disable auto-release
+        with tempfile.TemporaryDirectory() as folder:
+            tmp = Path(folder)
+            patches = [
+                patch('enhanced.CONFIG', tmp / 'settings.json'),
+                patch('enhanced.STATE_DIR', tmp),
+                patch('desktop.CONFIG', tmp / 'settings.json'),
+                patch('desktop.STATE_DIR', tmp),
+                patch('desktop_settings.autostart_enabled', return_value=False),
+                patch('codex_startup.enabled', return_value=False),
+            ]
+            for pt in patches:
+                pt.start()
+            try:
+                pet = DesktopPet(monitor=False)
+                # Simulate macOS 25px menu bar + 80px Dock reservation inside a 1440x900 screen
+                fake_avail = QRect(0, 25, 1440, 795)
+
+                class _FakeScreen:
+                    def name(self):
+                        return 'FakeScreen'
+
+                    def geometry(self):
+                        return QRect(0, 0, 1440, 900)
+
+                    def availableGeometry(self):
+                        return fake_avail
+
+                with patch('desktop.QApplication.screenAt', return_value=_FakeScreen()), \
+                     patch('desktop.QApplication.screens', return_value=[_FakeScreen()]):
+                    # Left edge enabled, top disabled -> detects 'left' at left border, 'none' at top border
+                    pet.move(0, 300)
+                    self.assertEqual(pet._outer_screen_edge()[0], 'left')
+                    pet.move(500, 25)
+                    self.assertEqual(pet._outer_screen_edge()[0], 'none')
+
+                    # Enable TB only, disable LR
+                    pet.apply_settings({'tc_edge_snap_lr': False, 'tc_edge_snap_tb': True})
+                    pet.move(0, 300)
+                    self.assertEqual(pet._outer_screen_edge()[0], 'none')
+                    pet.move(500, 25)
+                    edge_top, snap_top = pet._outer_screen_edge()
+                    self.assertEqual(edge_top, 'top')
+                    self.assertEqual(snap_top.top(), 25)
+
+                    # Dock top (y + h - 1 == 819) must NOT trigger bottom snap early; physical bottom (899) must!
+                    pet.move(500, fake_avail.bottom() - pet.height() + 1)
+                    self.assertEqual(pet._outer_screen_edge()[0], 'none')
+                    pet.move(500, 900 - pet.height())
+                    edge_bot, snap_bot = pet._outer_screen_edge()
+                    self.assertEqual(edge_bot, 'bottom')
+                    self.assertEqual(snap_bot.bottom(), 899)
+
+                    # Bubble / status capsule tightly hugs the peeking head on bottom & top edges
+                    tc = pet.ensure_typing_companion()
+                    sy = pet.height() / 236.0
+                    pet.move(500, snap_bot.bottom() - pet.height() + 1)
+                    tc.set_peek_edge('bottom')
+                    pet.bubble.show()
+                    pet.position_bubble()
+                    expected_bot_bubble_bottom = pet.frameGeometry().bottom() - round(98 * sy) - 8
+                    self.assertLessEqual(abs(pet.bubble.geometry().bottom() - expected_bot_bubble_bottom), 6)
+
+                    pet.move(500, snap_top.top())
+                    tc.set_peek_edge('top')
+                    pet.position_bubble()
+                    expected_top_bubble_top = pet.frameGeometry().top() + round(98 * sy) + 8
+                    self.assertLessEqual(abs(pet.bubble.geometry().top() - expected_top_bubble_top), 6)
+                    tc.set_peek_edge('none')
+
+                    # Enable BOTH LR and TB simultaneously
+                    pet.apply_settings({'tc_edge_snap_lr': True, 'tc_edge_snap_tb': True})
+                    pet.move(0, 300)
+                    self.assertEqual(pet._outer_screen_edge()[0], 'left')
+                    pet.move(500, 25)
+                    self.assertEqual(pet._outer_screen_edge()[0], 'top')
+
+                    # Active TB peek releases immediately when tc_edge_snap_tb is turned off
+                    tc.set_peek_edge('top')
+                    self.assertEqual(tc.get_peek_edge(), 'top')
+                    pet.apply_settings({'tc_edge_snap_tb': False})
+                    self.assertEqual(tc.get_peek_edge(), 'none')
+
+                    # Disable BOTH -> never snaps on any edge
+                    pet.apply_settings({'tc_edge_snap_lr': False, 'tc_edge_snap_tb': False})
+                    pet.move(0, 300)
+                    self.assertEqual(pet._outer_screen_edge()[0], 'none')
+                    pet.move(500, 25)
+                    self.assertEqual(pet._outer_screen_edge()[0], 'none')
+
+                # SettingsDialog 「打字」 page exposes all 3 switches and persists cleanly
+                pet.open_settings()
+                self.app.processEvents()
+                s = pet.settings_dialog
+                s.build_page(2)
+                s.fields['tc_mouse_mirror'].setChecked(False)
+                s.fields['tc_edge_snap_lr'].setChecked(True)
+                s.fields['tc_edge_snap_tb'].setChecked(True)
+                self.app.processEvents()
+                s.apply()
+                self.app.processEvents()
+                self.assertIs(pet.settings['tc_mouse_mirror'], False)
+                self.assertIs(pet.settings['tc_edge_snap_lr'], True)
+                self.assertIs(pet.settings['tc_edge_snap_tb'], True)
+                self.assertIs(pet.ensure_typing_companion().renderer.mouse_mirror, False)
+                pet.close()
+            finally:
+                for pt in reversed(patches):
+                    pt.stop()
+
+    def test_star_cat_builtin_and_custom_single_image_folder_import(self) -> None:
+        from PIL import Image, ImageDraw
+        from PySide6.QtWidgets import QPushButton
+        from desktop import DesktopPet
+        from typing_companion.skins import (
+            BUILTIN_SKIN_ID,
+            STAR_CAT_SKIN_ID,
+            STYLE_PROMPT_TEMPLATE,
+            import_skin,
+            import_skin_image,
+            list_skins,
+            remove_skin,
+            resolve_skin,
+        )
+
+        # 1. Built-in star_cat appears with builtin=True, loads all sprites + gaze layers, renders cleanly
+        skins = list_skins()
+        ids = [s['id'] for s in skins]
+        self.assertIn(BUILTIN_SKIN_ID, ids)
+        self.assertIn(STAR_CAT_SKIN_ID, ids)
+        star_cat = resolve_skin(STAR_CAT_SKIN_ID)
+        self.assertTrue(star_cat['builtin'])
+        r = TypingCompanionRenderer()
+        self.assertTrue(r.set_skin(STAR_CAT_SKIN_ID, star_cat['dir'], star_cat.get('meta')))
+        img = QImage(COMPANION_W * 2, COMPANION_H * 2, QImage.Format.Format_RGBA8888)
+        p = QPainter(img)
+        for expr in (None, 'happy', 'wink', 'angry', 'starry'):
+            r.reset_transient(10.0)
+            if expr:
+                r.trigger_manual_expression(expr, 10.0, 4.0)
+            r.paint(p, QRectF(0, 0, COMPANION_W * 2, COMPANION_H * 2), 2.0, 10.2)
+        p.end()
+        self.assertGreater(len(STYLE_PROMPT_TEMPLATE), 80)
+
+        # 2. Single-image import (solid white JPG -> auto alpha matting & 512x512 alignment) + friendly folder + remove_skin
+        with tempfile.TemporaryDirectory() as folder:
+            tmp = Path(folder)
+            jpg_path = tmp / 'my-neko.jpg'
+            im = Image.new('RGB', (600, 600), (255, 255, 255))
+            d = ImageDraw.Draw(im)
+            d.ellipse([140, 100, 460, 440], fill=(160, 140, 230))
+            im.save(jpg_path, 'JPEG')
+
+            imported = import_skin_image(jpg_path, state_dir=tmp)
+            self.assertFalse(imported['builtin'])
+            idle_out = imported['dir'] / 'bongo_body_idle.png'
+            self.assertTrue(idle_out.is_file())
+            with Image.open(idle_out) as out_im:
+                self.assertEqual(out_im.size, (512, 512))
+                self.assertEqual(out_im.convert('RGBA').getpixel((0, 0))[3], 0)
+
+            # Friendly-named folder import (idle.jpg, happy.png, lifted.png)
+            friendly = tmp / 'friendly-pack'
+            friendly.mkdir()
+            im.save(friendly / 'idle.jpg', 'JPEG')
+            im.save(friendly / 'happy.png', 'PNG')
+            im.save(friendly / 'lifted.png', 'PNG')
+            imported_dir = import_skin(friendly, state_dir=tmp)
+            self.assertTrue((imported_dir['dir'] / 'bongo_body_idle.png').is_file())
+            self.assertTrue((imported_dir['dir'] / 'bongo_body_happy.png').is_file())
+            self.assertTrue((imported_dir['dir'] / 'bongo_drag_lifted.png').is_file())
+
+            # Deletion succeeds on custom skin and refuses built-ins
+            remove_skin(imported['id'], state_dir=tmp)
+            self.assertNotIn(imported['id'], [s['id'] for s in list_skins(state_dir=tmp)])
+            with self.assertRaises(ValueError):
+                remove_skin(STAR_CAT_SKIN_ID, state_dir=tmp)
+
+            # SettingsDialog page 2 exposes new buttons and delete enable state
+            patches = [
+                patch('enhanced.CONFIG', tmp / 'settings.json'),
+                patch('enhanced.STATE_DIR', tmp),
+                patch('desktop.CONFIG', tmp / 'settings.json'),
+                patch('desktop.STATE_DIR', tmp),
+                patch('platform_paths.data_dir', return_value=tmp),
+                patch('desktop_settings.autostart_enabled', return_value=False),
+                patch('codex_startup.enabled', return_value=False),
+            ]
+            for pt in patches:
+                pt.start()
+            try:
+                pet = DesktopPet(monitor=False)
+                pet.open_settings()
+                self.app.processEvents()
+                s = pet.settings_dialog
+                s.build_page(2)
+                for obj_name in ('import_tc_skin_image', 'import_tc_skin', 'copy_tc_prompt', 'remove_tc_skin'):
+                    self.assertIsNotNone(s.findChild(QPushButton, obj_name))
+                # Built-in selected -> remove button disabled; custom selected -> enabled!
+                self.assertFalse(s.remove_tc_skin_btn.isEnabled())
+                idx_custom = s.tc_skin_combo.findData(imported_dir['id'])
+                self.assertGreaterEqual(idx_custom, 0)
+                s.tc_skin_combo.setCurrentIndex(idx_custom)
+                self.app.processEvents()
+                self.assertTrue(s.remove_tc_skin_btn.isEnabled())
+                s.copy_typing_prompt()
+                self.assertIn('复制', s.status.text())
+                pet.close()
+            finally:
+                for pt in reversed(patches):
+                    pt.stop()
+
 
 if __name__ == '__main__':
     unittest.main()

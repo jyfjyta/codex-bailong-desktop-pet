@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to create or update (e.g. v1.0.3)'
+        description: 'Release tag to create or update (e.g. v1.0.4)'
         required: true
-        default: 'v1.0.3'
+        default: 'v1.0.4'
       release_version:
-        description: 'Artifact version label (e.g. 1.0.3)'
+        description: 'Artifact version label (e.g. 1.0.4)'
         required: true
-        default: '1.0.3'
+        default: '1.0.4'
 
 permissions:
   contents: write
@@ -31,7 +31,7 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-enhanced.txt
       - run: python -m pip install -r requirements-enhanced.txt
-      - run: python -m unittest test_windows_adaptation test_antigravity_linkage test_typing_companion test_release_version app.test_shortcuts_startup
+      - run: python -m unittest test_pet_store test_windows_adaptation test_antigravity_linkage test_typing_companion test_release_version app.test_shortcuts_startup
       - run: python build_windows.py --release-version "${{ inputs.release_version }}"
       - name: Verify Windows ZIP SHA-256
         shell: pwsh
@@ -64,7 +64,7 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-enhanced.txt
       - run: python -m pip install -r requirements-enhanced.txt
-      - run: python -m unittest test_antigravity_linkage test_typing_companion test_windows_adaptation test_release_version app.test_shortcuts_startup
+      - run: python -m unittest test_pet_store test_antigravity_linkage test_typing_companion test_windows_adaptation test_release_version app.test_shortcuts_startup
       - run: python build_macos.py --cards-only --dmg --release-version "${{ inputs.release_version }}"
       - run: codesign --verify --deep --strict --verbose=2 release/macos-*/*.app
       - run: cd release/macos-* && shasum -a 256 -c *.dmg.sha256
@@ -111,26 +111,21 @@ jobs:
 
           ---
 
-          ## v1.0.3 核心升级亮点
+          ## v1.0.4 核心升级亮点
 
-          ### 1. 「打字」独立设置页 + 自定义触发条件表情 + 形象扩展口
-          - 新增 **设置 → 打字** 专属页签，收纳打字伴侣全部开关、**自定义触发条件表情**（单击/摸头/摸脸/连按退格/连打停顿/急晃/AI 完成与出错均可自由选表情）与实时预览按钮；
-          - **支持扩展打字形象**：预留 `typing-skins` 形象扩展目录与一键导入入口（准备 `bongo_body_idle.png` 与 `skin.json` 即可接入自定义立绘）；
-          - **联动平台切换融入 AI 联动页内**：取消设置顶部常驻切换条，界面更清爽。
+          ### 1. 统一「在线角色商店」+ 原生 WebP 精灵表零转码引擎
+          - **设置 → 角色与素材** 整合为统一的 **在线角色商店**：同一入口管理 **白龙娘 · 经典动画（512px / 720px 画质包）** 与 9 套透明 WebP 精灵表扩展角色（`dsh-pet`、`dsh1-pet`、`gpt-pet`、`claude-pet`、`gemini-pet`、`qwen-pet`、`glm-pet`、`grok-pet`、`kimi-pet`），均支持按需下载与即时切换；
+          - 支持 **轻量核心包**（最多 24 个高频互动动作）与 **完整动作包** 分档下载（升级完整包自动复用本地已有素材，无需重复下载），并支持在商店面板内 **一键切换角色 / 切回打字伴侣 / 删除本地素材**；
+          - 新增原生 WebP 网格精灵表解码播放与尺寸自适应：`cropWidth` 居中放大裁切、`flipX` 左朝向自动对齐，支持在切换商店桌宠角色时自动隐藏打字伴侣以免遮挡。
 
-          ### 2. 应用内更新切换至本二开仓库（macOS + Windows 双端支持）
-          - 软件更新源正式指向本项目仓库 `jyfjyta/codex-bailong-desktop-pet`（经典白龙动画包仍保留从原作者公开仓库按需下载）；
-          - **Windows** 支持下载免安装 ZIP 校验解压并自动替换重启；**macOS** 解除限制，支持检查与校验下载 `.dmg` 后自动打开安装镜像。
+          ### 2. 打字伴侣内置「星空猫娘」+ 自制角色一键导入 + 四边吸附优化
+          - **新增内置双角色「星空猫娘（内置）」**：1:1 糯米团子比例、粉金异色瞳实时五向眼动追踪、9 套 AI 精绘完整表情（眨眼 / 开心 / Wink / 生气 / 打盹 / 星星眼 / 得意 / 委屈泪眼 / 隐私捂眼）、拎起抱键盘立绘与藏青金边三瓣馒头小爪；
+          - **支持用户自制打字伴侣导入**：在 **设置 → 打字 → 打字形象** 新增 **「导入单图角色…」**（PNG/JPG/WebP 白底自动抠图与键盘对齐）、短命名文件夹导入（`idle/happy/wink/...`）、`Monokumakuki/Antigravity-Star-Suite`（`manifest.json` + `frames/*.png`）本地目录转换、自定义形象删除及 **「复制 AI 生图提示词」**；
+          - **操控与边缘吸附优化**：新增 **鼠标移动镜像** 与 **边缘吸附（左右 / 上下独立双选）** 开关；底边吸附改为贴紧物理屏幕底缘（不受 macOS Dock 高度悬空影响）；四边探头时状态胶囊紧贴头顶、四边小手爪尖统一朝外抓边。
 
-          ### 3. 同步精选原作者（v1.6 ~ v1.10）稳定性与显示修复
-          - 额度详情与重置时间改按 **系统本地时区** 显示（含夏令时/时区标识）；
-          - 修复 Codex 分页续写日志重复统计历史 Token、任务完成后迟到工具记录误判回忙碌的问题；
-          - Windows 新增远控/改缩放后防越界自动校准、置顶时人物与卡片保持同层不抢焦点，以及随包 OpenSSL 冲突启动保护；
-          - **Antigravity 额度卡片支持一键安装/登录 `agy` CLI**：额度受限时点击「账户额度」卡片即可后台安装官方 CLI 并同步实时剩余%。
-
-          ### 4. Live2D Q 版打字伴侣 & 边缘磁吸偷看
-          - 180° 65% 机械键盘实时同步按键与光标（默认启用打字伴侣），提起「抱键盘」60fps 欠阻尼钟摆摆荡、屏幕左右外缘磁吸偷看、输密码捂眼防窥、三连点隐身；
-          - 地球快捷功能键随 Antigravity / Gemini 额度智能切换直达 Gemini 网页。
+          ### 3. 开源署名与更新源边界
+          - 更新 `NOTICE.md`，清晰标注 `hunmer/aboutme-pets`、`lokicorvus/crosspet`（CC BY-NC-SA 4.0）、`PC2005-cloud/dsh-pet` 及 `Antigravity-Star-Suite`（MIT 代码 / 上游 `ASSETS.md`）署名与非商用边界；
+          - 延续 `v1.0.3` 能力：软件自更新源保持 `jyfjyta/codex-bailong-desktop-pet`，经典白龙全尺寸动画包按需下载保持指向 `Wunsch2048/codex-bailong-desktop-pet`。
 
           ---
 
@@ -139,7 +134,7 @@ jobs:
           ### Windows 10 / 11（x64 免安装版）
           1. 下载 `__WIN_NAME__` 并完整解压到任意目录；
           2. 双击目录内的 `BailongEnhanced.exe` 即可直接运行（无需安装 Python，内置完整打字伴侣资源）；
-          3. 如需经典全尺寸白龙动画，可在应用内 **设置 → 角色与素材** 按需下载。
+          3. 如需经典全尺寸白龙动画或 9 套在线萌宠动作包，可在应用内 **设置 → 角色与素材** 按需下载。
 
           ### macOS（Apple Silicon, macOS 12+）
           1. 下载 `__MAC_NAME__` 与 `.sha256` 校验文件；
@@ -150,11 +145,11 @@ jobs:
 
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload "$TAG" --clobber "$WIN_ZIP" "$WIN_SHA" "$MAC_DMG" "$MAC_SHA" SHA256SUMS.txt --repo "${{ github.repository }}"
-            gh release edit "$TAG" --title "${TAG} · macOS & Windows 双端正式版（打字伴侣自定义形象 + 双端自更新）" --notes-file release-notes.md --latest --repo "${{ github.repository }}"
+            gh release edit "$TAG" --title "${TAG} · macOS & Windows 双端正式版（在线角色商店 + 内置星空猫娘 + 自制导入）" --notes-file release-notes.md --latest --repo "${{ github.repository }}"
           else
             gh release create "$TAG" "$WIN_ZIP" "$WIN_SHA" "$MAC_DMG" "$MAC_SHA" SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
-              --title "${TAG} · macOS & Windows 双端正式版（打字伴侣自定义形象 + 双端自更新）" \
+              --title "${TAG} · macOS & Windows 双端正式版（在线角色商店 + 内置星空猫娘 + 自制导入）" \
               --notes-file release-notes.md \
               --latest
           fi

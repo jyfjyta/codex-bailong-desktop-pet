@@ -9,7 +9,12 @@
 3. **macOS 社区移植基线（Kki1ds）**：https://github.com/Kki1ds/codex-bailong-desktop-pet
    - 基于 Wunsch2048 v1.0.1 提供了 Apple Silicon macOS 平台适配与 `.app` / `.dmg` 构建流程（`1.0.1-mac.1`）。
 4. **当前分支扩展（jyfjyta/codex-bailong-desktop-pet）**：https://github.com/jyfjyta/codex-bailong-desktop-pet
-   - 在上述上游作品基础上新增 Live2D Q版打字伴侣（键盘/鼠标实时同步、10 种互动表情与系统密码防窥）、Codex / Antigravity 双源切换与 `agy` CLI 实时 4 项额度同步，以及 Windows 10/11 与 macOS 的跨平台适配。
+   - 在上述上游作品基础上新增 Live2D Q版打字伴侣（键盘/鼠标实时同步、10 种互动表情与系统密码防窥）、Codex / Antigravity 双源切换与 `agy` CLI 实时 4 项额度同步、`hunmer/aboutme-pets` 按需在线角色商店，以及 Windows 10/11 与 macOS 的跨平台适配。
+
+## 在线角色商店与打字皮肤外部兼容说明
+
+- **在线角色商店（`hunmer/aboutme-pets`）**：本程序通过按需在线商店连接 `https://github.com/hunmer/aboutme-pets` 提供透明 WebP 精灵表角色包下载（仅当用户主动点击下载时保存至本地用户数据目录，不随安装包打包分发）。该商店整理的角色动作源自 `lokicorvus/crosspet`（CC BY-NC-SA 4.0）及 `PC2005-cloud/dsh-pet`（非商业署名使用许可），请仅用于个人学习交流与非商业署名用途。
+- **打字伴侣皮肤导入兼容**：`typing-skins/` 本地导入功能兼容用户自行下载的 `Monokumakuki/Antigravity-Star-Suite`（代码 MIT；其美术素材随用户本地目录自用，不随本仓库再分发，请遵守上游 `ASSETS.md`）。
 
 ## 授权与再分发边界
 

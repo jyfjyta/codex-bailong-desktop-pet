@@ -55,29 +55,84 @@ class StreamPlayer:
         self.stop=threading.Event();self.thread=None;self.frames=queue.Queue(6)
         self.first=OrderedDict();self.deadline=0;self.ended=False;self.error=None;self.path=None
         self.frame_index=0;self.playhead=0.;self.frame_start=0.;self.next_time=0.;self.last_clock=0.
-        self.loop_cache=DecodedLoopCache();self.cache_loop=False
+        self.loop_cache=DecodedLoopCache();self.cache_loop=False;self.spritesheet=None
+    @staticmethod
+    def _normalize_spritesheet(spec):
+        """Normalize an optional grid spritesheet descriptor into a 7-item hashable tuple."""
+        if isinstance(spec,tuple) and len(spec) in (5,7):
+            try:
+                fw,fh,cols,count,fps=int(spec[0]),int(spec[1]),int(spec[2]),int(spec[3]),float(spec[4])
+                crop_w=int(spec[5]) if len(spec)==7 and spec[5] else fw
+                flip_x=bool(spec[6]) if len(spec)==7 else False
+            except (TypeError,ValueError):
+                return None
+            if fw<=0 or fh<=0 or cols<=0 or count<=0 or fps<=0:return None
+            crop_w=max(1,min(fw,crop_w))
+            return (fw,fh,cols,count,round(fps,3),crop_w,flip_x)
+        if not isinstance(spec,dict):return None
+        try:
+            fw=int(spec.get('frameWidth') or spec.get('frame_width') or 0)
+            fh=int(spec.get('frameHeight') or spec.get('frame_height') or 0)
+            cols=int(spec.get('columns') or spec.get('cols') or 0)
+            count=int(spec.get('frameCount') or spec.get('frame_count') or 0)
+            fps=float(spec.get('fps') or 12)
+            raw_crop=spec.get('cropWidth') if spec.get('cropWidth') is not None else spec.get('crop_width')
+            crop_w=int(raw_crop) if raw_crop else fw
+            flip_x=bool(spec.get('flipX') or spec.get('flip_x'))
+        except (TypeError,ValueError):
+            return None
+        if fw<=0 or fh<=0 or cols<=0 or count<=0 or fps<=0:return None
+        crop_w=max(1,min(fw,crop_w))
+        return (fw,fh,cols,count,round(fps,3),crop_w,flip_x)
+    @staticmethod
+    def _render_sheet_frame(sheet_rgba,sheet,frame_index,size):
+        """Crop one grid cell, apply centered cropWidth/flipX, and bottom-align into square RGBA."""
+        fw,fh,cols,_,_,crop_w,flip_x=sheet
+        col=frame_index%cols;row=frame_index//cols
+        x0=col*fw;y0=row*fh;x1=x0+fw;y1=y0+fh
+        sw,sh=sheet_rgba.size
+        if x0<0 or y0<0 or x1>sw or y1>sh:raise ValueError('精灵表帧坐标超出图片尺寸')
+        cell=sheet_rgba.crop((x0,y0,x1,y1))
+        fh_eff=fh
+        if crop_w<fw:
+            pad_x=(fw-crop_w)//2
+            trim_bottom=min(20,fh//16)
+            fh_eff=max(1,fh-trim_bottom)
+            cell=cell.crop((pad_x,0,pad_x+crop_w,fh_eff))
+        if flip_x:
+            cell=cell.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+        scale=min(size/crop_w,size/fh_eff)
+        tw=max(1,min(size,round(crop_w*scale)))
+        th=max(1,min(size,round(fh_eff*scale)))
+        resized=cell.resize((tw,th),Image.Resampling.LANCZOS)
+        canvas=Image.new('RGBA',(size,size),(0,0,0,0))
+        canvas.paste(resized,((size-tw)//2,size-th))
+        return canvas.tobytes()
     @staticmethod
     def pixmap(raw,size):
         return QPixmap.fromImage(QImage(raw,size,size,size*4,QImage.Format.Format_RGBA8888).copy())
     @staticmethod
-    def cache_key(path,size,start_frame=0,end_frame=None):
-        path=Path(path);return (str(path),size,path.stat().st_mtime_ns,start_frame,end_frame)
+    def cache_key(path,size,start_frame=0,end_frame=None,spritesheet=None):
+        path=Path(path);sheet=StreamPlayer._normalize_spritesheet(spritesheet)
+        base=(str(path),size,path.stat().st_mtime_ns,start_frame,end_frame)
+        return base if sheet is None else (*base,sheet)
 
     def adopt(self,prepared):
         if not prepared.ready.is_set() or prepared.error or prepared.first is None:raise ValueError('收尾素材尚未准备好')
         self.close();self.path=prepared.path;self.size=prepared.size;self.duration=(prepared.end-prepared.start+1)/24
-        self.stop=prepared.stop;self.frames=prepared.frames;self.thread=prepared.thread;self.ended=False;self.error=None;self.cache_loop=False
+        self.stop=prepared.stop;self.frames=prepared.frames;self.thread=prepared.thread;self.ended=False;self.error=None;self.cache_loop=False;self.spritesheet=None
         self.range_start=prepared.start;self.range_end=prepared.end
         raw,delay,index=prepared.first;self.frame_index=index;self.playhead=0.;self.frame_start=0.;self.next_time=delay
         self.last_clock=time.perf_counter();self.deadline=self.last_clock+delay
         return self.pixmap(raw,self.size)
 
-    def start(self,path,size,duration=4,start_frame=0,first_fraction=0.,cache_loop=False,end_frame=None,seed=None,cached_frames=None):
+    def start(self,path,size,duration=4,start_frame=0,first_fraction=0.,cache_loop=False,end_frame=None,seed=None,cached_frames=None,spritesheet=None):
         self.close();self.path=Path(path);self.stop=threading.Event();self.frames=queue.Queue(6)
         self.size=size;self.duration=duration;self.ended=False;self.error=None
+        sheet=self._normalize_spritesheet(spritesheet);self.spritesheet=sheet
         if start_frame<0 or end_frame is not None and end_frame<start_frame:raise ValueError('动画帧范围无效')
         self.range_start=start_frame;self.range_end=end_frame
-        self.cache_loop=cache_loop;loop_key=self.cache_key(path,size,start_frame,end_frame)
+        self.cache_loop=cache_loop;loop_key=self.cache_key(path,size,start_frame,end_frame,spritesheet=sheet)
         cached=(cached_frames if cached_frames is not None else self.loop_cache.get(loop_key)) if cache_loop else None
         key=loop_key+(start_frame,)
         if key not in self.first:
@@ -90,13 +145,21 @@ class StreamPlayer:
             else:
                 opened(Path(path))
                 with Image.open(path) as src:
-                    count=getattr(src,'n_frames',1)
-                    if start_frame>=count or end_frame is not None and end_frame>=count:raise ValueError('动画帧范围超出素材')
-                    src.seek(start_frame);src.load()
-                    im=src.convert('RGBA').resize((size,size),Image.Resampling.LANCZOS)
+                    if sheet is not None:
+                        count=sheet[3]
+                        if start_frame>=count or end_frame is not None and end_frame>=count:raise ValueError('动画帧范围超出素材')
+                        src.load()
+                        raw=self._render_sheet_frame(src.convert('RGBA'),sheet,start_frame,size)
+                        delay=1.0/sheet[4]
+                    else:
+                        count=getattr(src,'n_frames',1)
+                        if start_frame>=count or end_frame is not None and end_frame>=count:raise ValueError('动画帧范围超出素材')
+                        src.seek(start_frame);src.load()
+                        im=src.convert('RGBA').resize((size,size),Image.Resampling.LANCZOS)
+                        raw=im.tobytes()
+                        delay=float(src.info.get('duration',duration*1000/max(1,count)))/1000
                     STATS.add('decoded_frames')
-                    delay=float(src.info.get('duration',duration*1000/max(1,count)))/1000
-                    self.first[key]=(im.tobytes(),max(.015,delay))
+                    self.first[key]=(raw,max(.015,delay))
             while len(self.first)>20:self.first.popitem(last=False)
         self.first.move_to_end(key)
         raw,first_delay=self.first[key];first=self.pixmap(raw,size)
@@ -126,19 +189,36 @@ class StreamPlayer:
                             self.loop_cache.skip(loop_key);packed_frames.clear();collect=False
                     opened(Path(path))
                     with Image.open(path) as src:
-                        count=getattr(src,'n_frames',1)
-                        for i in range(start_frame+1,min(count,end_frame+1 if end_frame is not None else count)):
-                            if stop.is_set():return
-                            src.seek(i)
-                            STATS.add('decoded_frames')
-                            raw=src.convert('RGBA').resize((size,size),Image.Resampling.LANCZOS).tobytes()
-                            delay=max(.015,float(src.info.get('duration',duration*1000/max(1,count)))/1000)
-                            if collect:
-                                packed=zlib.compress(raw,1);packed_size+=len(packed)
-                                if packed_size>self.loop_cache.entry_limit:
-                                    self.loop_cache.skip(loop_key);packed_frames.clear();collect=False
-                                else:packed_frames.append((packed,delay,i))
-                            if not emit((raw,delay,i)):return
+                        if sheet is not None:
+                            count=sheet[3]
+                            last=min(count,end_frame+1 if end_frame is not None else count)
+                            if start_frame+1<last:
+                                src.load();sheet_rgba=src.convert('RGBA')
+                                sheet_delay=max(.015,1.0/sheet[4])
+                                for i in range(start_frame+1,last):
+                                    if stop.is_set():return
+                                    STATS.add('decoded_frames')
+                                    raw=self._render_sheet_frame(sheet_rgba,sheet,i,size)
+                                    if collect:
+                                        packed=zlib.compress(raw,1);packed_size+=len(packed)
+                                        if packed_size>self.loop_cache.entry_limit:
+                                            self.loop_cache.skip(loop_key);packed_frames.clear();collect=False
+                                        else:packed_frames.append((packed,sheet_delay,i))
+                                    if not emit((raw,sheet_delay,i)):return
+                        else:
+                            count=getattr(src,'n_frames',1)
+                            for i in range(start_frame+1,min(count,end_frame+1 if end_frame is not None else count)):
+                                if stop.is_set():return
+                                src.seek(i)
+                                STATS.add('decoded_frames')
+                                raw=src.convert('RGBA').resize((size,size),Image.Resampling.LANCZOS).tobytes()
+                                delay=max(.015,float(src.info.get('duration',duration*1000/max(1,count)))/1000)
+                                if collect:
+                                    packed=zlib.compress(raw,1);packed_size+=len(packed)
+                                    if packed_size>self.loop_cache.entry_limit:
+                                        self.loop_cache.skip(loop_key);packed_frames.clear();collect=False
+                                    else:packed_frames.append((packed,delay,i))
+                                if not emit((raw,delay,i)):return
                     if collect and not stop.is_set():self.loop_cache.put(loop_key,packed_frames,packed_size,cancel=stop.is_set)
                 emit((None,0,None))
             except Exception as error:
@@ -162,7 +242,7 @@ class StreamPlayer:
         """Reopen at the current source frame, preserving its remaining time."""
         if self.path is None or size==self.size:return None
         fraction=(self.playhead-self.frame_start)/max(.001,self.next_time-self.frame_start)
-        return self.start(self.path,size,self.duration,self.frame_index,fraction,cache_loop=self.cache_loop,end_frame=self.range_end)
+        return self.start(self.path,size,self.duration,self.frame_index,fraction,cache_loop=self.cache_loop,end_frame=self.range_end,spritesheet=self.spritesheet)
     def close(self):
         self.stop.set()
         STATS.add('asynchronous_cancels')

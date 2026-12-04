@@ -91,7 +91,7 @@ def build(cards_only=False,dmg=False,sign_identity=None,release_version=None):
     args=[sys.executable,str(ROOT/'tools/pyinstaller_keep_files.py'),'--windowed','--onedir','--name',NAME,'--osx-bundle-identifier',BUNDLE_ID,
           '--icon',str(icon(work)),'--distpath',str(dist),'--workpath',str(work/'work'),'--specpath',str(work),'--paths',str(ROOT/'app'),
           '--exclude-module','imageio_ffmpeg','--exclude-module','comtypes','--exclude-module','pefile',
-          '--hidden-import','typing_companion','--hidden-import','mac_input_hook','--hidden-import','privacy_guard','--hidden-import','antigravity_adapter']
+          '--hidden-import','typing_companion','--hidden-import','mac_input_hook','--hidden-import','privacy_guard','--hidden-import','antigravity_adapter','--hidden-import','pet_store','--hidden-import','pet_store_ui']
     for item in DATA:
         source=ROOT/item;args+=['--add-data',f'{source}:{Path(item).parent if source.is_file() else item}']
     if not cards_only:args+=['--add-data',f'{stage}:outputs/白龙桌宠素材']

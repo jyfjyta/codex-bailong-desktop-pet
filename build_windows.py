@@ -83,6 +83,8 @@ def build(release_version: str | None = None, make_zip: bool = True) -> Path:
         '--hidden-import', 'win_input_hook',
         '--hidden-import', 'privacy_guard',
         '--hidden-import', 'antigravity_adapter',
+        '--hidden-import', 'pet_store',
+        '--hidden-import', 'pet_store_ui',
         *_ssl_runtime_data(),
         str(ROOT / 'app' / 'enhanced.py'),
     ]

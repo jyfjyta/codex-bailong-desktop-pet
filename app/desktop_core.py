@@ -18,6 +18,7 @@ DEFAULTS=dict(schema=2,scale=1.0,playback_speed=1.0,action_gap=2.0,
     facing=1,character='builtin',character_preferences={},chat_follow=False,
     linkage_provider='codex',antigravity_quota_bucket='gemini',
     typing_companion=True,tc_key_bubbles=True,tc_privacy_guard=True,tc_codex_autotype=True,
+    tc_mouse_mirror=True,tc_edge_snap_lr=True,tc_edge_snap_tb=False,
     tc_skin=BUILTIN_SKIN_ID,tc_trigger_expressions=dict(DEFAULT_TRIGGER_EXPRESSIONS))
 
 def atomic_json(path,value):

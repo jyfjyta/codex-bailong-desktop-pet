@@ -209,7 +209,7 @@ class DesktopPet(EnhancedPet):
             if mode=='landing' and self._landing_seed:
                 key=(str(path),self.frame_size,path.stat().st_mtime_ns)
                 if self._landing_seed[0]==key:seed=self._landing_seed[1]
-            frame=self.player.start(path,self.frame_size,item.get('durationMs',4000)/1000,cache_loop=mode=='idle',seed=seed)
+            frame=self.player.start(path,self.frame_size,item.get('durationMs',4000)/1000,cache_loop=mode=='idle',seed=seed,spritesheet=item.get('spritesheet'))
         except (OSError,ValueError,KeyError) as error:
             self.decode_error=type(error).__name__;self.gate.state='idle'
             if self.current and self.current is not item:
@@ -558,24 +558,46 @@ class DesktopPet(EnhancedPet):
         super().mousePressEvent(event)
         self.schedule_animation()
     def _outer_screen_edge(self,enter_margin=18,exit_margin=36,current='none'):
-        """Detect outer left/right monitor border (skipping shared seams between adjacent displays)."""
+        """Detect enabled outer monitor borders (left/right and/or top/bottom), skipping adjacent display seams."""
         screen=QApplication.screenAt(self.frameGeometry().center()) or QApplication.primaryScreen()
         if screen is None:return 'none',None
-        geo=screen.geometry();avail=screen.availableGeometry()
-        has_left=False;has_right=False
+        geo=screen.geometry()
+        avail=screen.availableGeometry()
+        snap_rect=QRect(geo.left(),avail.top(),geo.width(),max(1,geo.bottom()-avail.top()+1))
+        allow_lr=bool(self.settings.get('tc_edge_snap_lr',True))
+        allow_tb=bool(self.settings.get('tc_edge_snap_tb',False))
+        if not allow_lr and not allow_tb:return 'none',snap_rect
+        has_left=has_right=has_top=has_bottom=False
         for other in QApplication.screens():
             if other is screen:continue
             og=other.geometry()
             v_overlap=min(geo.bottom(),og.bottom())-max(geo.top(),og.top())
-            if v_overlap<=0:continue
-            if og.right()<=geo.left()+12 and og.right()>=geo.left()-48:has_left=True
-            if og.left()>=geo.right()-12 and og.left()<=geo.right()+48:has_right=True
-        left_m=exit_margin if current=='left' else enter_margin
-        right_m=exit_margin if current=='right' else enter_margin
-        x=self.x();w=self.width()
-        if not has_left and x<=avail.left()+left_m:return 'left',avail
-        if not has_right and x+w-1>=avail.right()-right_m:return 'right',avail
-        return 'none',avail
+            if v_overlap>0:
+                if og.right()<=geo.left()+12 and og.right()>=geo.left()-48:has_left=True
+                if og.left()>=geo.right()-12 and og.left()<=geo.right()+48:has_right=True
+            h_overlap=min(geo.right(),og.right())-max(geo.left(),og.left())
+            if h_overlap>0:
+                if og.bottom()<=geo.top()+12 and og.bottom()>=geo.top()-48:has_top=True
+                if og.top()>=geo.bottom()-12 and og.top()<=geo.bottom()+48:has_bottom=True
+        x=self.x();y=self.y();w=self.width();h=self.height()
+        candidates=[]
+        if allow_lr:
+            if not has_left:
+                d=x-snap_rect.left();m=exit_margin if current=='left' else enter_margin
+                if d<=m:candidates.append((d,'left'))
+            if not has_right:
+                d=snap_rect.right()-(x+w-1);m=exit_margin if current=='right' else enter_margin
+                if d<=m:candidates.append((d,'right'))
+        if allow_tb:
+            if not has_top:
+                d=y-snap_rect.top();m=exit_margin if current=='top' else enter_margin
+                if d<=m:candidates.append((d,'top'))
+            if not has_bottom:
+                d=snap_rect.bottom()-(y+h-1);m=exit_margin if current=='bottom' else enter_margin
+                if d<=m:candidates.append((d,'bottom'))
+        if not candidates:return 'none',snap_rect
+        candidates.sort(key=lambda item:item[0])
+        return candidates[0][1],snap_rect
 
     def leaveEvent(self,event):
         self._hover_prev=None
@@ -630,10 +652,14 @@ class DesktopPet(EnhancedPet):
             if self.is_typing_companion():
                 tc=self.ensure_typing_companion()
                 self._tc_peek_preview='none'
-                edge,avail=self._outer_screen_edge(enter_margin=24,exit_margin=24,current=tc.get_peek_edge())
-                if edge in ('left','right') and avail is not None:
-                    snap_x=avail.left() if edge=='left' else (avail.right()-self.width()+1)
-                    snap_y=max(avail.top(),min(self.y(),avail.bottom()-self.height()+1))
+                edge,snap_rect=self._outer_screen_edge(enter_margin=24,exit_margin=24,current=tc.get_peek_edge())
+                if edge in ('left','right','top','bottom') and snap_rect is not None:
+                    if edge in ('left','right'):
+                        snap_x=snap_rect.left() if edge=='left' else (snap_rect.right()-self.width()+1)
+                        snap_y=max(snap_rect.top(),min(self.y(),snap_rect.bottom()-self.height()+1))
+                    else:
+                        snap_x=max(snap_rect.left(),min(self.x(),snap_rect.right()-self.width()+1))
+                        snap_y=snap_rect.top() if edge=='top' else (snap_rect.bottom()-self.height()+1)
                     self.move(snap_x,snap_y)
                     tc.set_peek_edge(edge)
                     if getattr(self,'_tc_dragging',False):
@@ -736,6 +762,14 @@ class DesktopPet(EnhancedPet):
         try:super().on_reset_feed(snapshot,alerts,fresh)
         finally:self._priority=0
 
+    def _character_base_size(self):
+        base_scale=self.manifest.get('baseScale')
+        if base_scale is None and (self.manifest.get('source') or {}).get('store')=='hunmer/aboutme-pets':
+            base_scale=1.20
+        try:factor=float(base_scale or 1.0)
+        except (TypeError,ValueError):factor=1.0
+        return round(256*max(.5,min(2.,factor)))
+
     def apply_settings(self,values,save=True):
         from quick_actions import website_url
         if values.get('capsule_action',self.settings.get('capsule_action'))=='website':
@@ -775,7 +809,7 @@ class DesktopPet(EnhancedPet):
             from typing_companion import COMPANION_W,COMPANION_H
             w=round(COMPANION_W*self.settings['scale']);h=round(COMPANION_H*self.settings['scale'])
         else:
-            w=h=round(256*self.settings['scale'])
+            w=h=round(self._character_base_size()*self.settings['scale'])
         tc_changed=bool(previous.get('typing_companion'))!=self.is_typing_companion()
         self.setFixedSize(w,h)
         if (w,h)!=(old_w,old_size):
@@ -803,6 +837,9 @@ class DesktopPet(EnhancedPet):
             if self.player:self.player.close();self.player=None
             self.tick.stop()
             tc=self.ensure_typing_companion();tc.apply_options(self.settings)
+            cur_edge=tc.get_peek_edge()
+            if (cur_edge in ('left','right') and not self.settings.get('tc_edge_snap_lr',True)) or (cur_edge in ('top','bottom') and not self.settings.get('tc_edge_snap_tb',False)):
+                tc.set_peek_edge('none')
         elif self.typing_companion is not None:
             self.typing_companion.stop()
             if tc_changed:self.unsetCursor();self._hover_prev=None
@@ -987,6 +1024,27 @@ class DesktopPet(EnhancedPet):
         return QRect(x,y,size.width(),size.height())
     def move_card(self,point):
         rect=QRect(point,self.bubble.size());self.remember_card_anchor(rect);self.bubble.move(self.card_geometry(rect.size()).topLeft());self.remember_card_anchor(self.bubble.geometry())
+    def bubble_anchor_rect(self):
+        if self.is_typing_companion() and self.typing_companion is not None:
+            edge=self.typing_companion.get_peek_edge()
+            if edge in ('left','right','top','bottom'):
+                pet=self.frameGeometry()
+                sx=pet.width()/280.0;sy=pet.height()/236.0
+                if edge in ('top','bottom'):
+                    head_w=round(140*sx);head_h=round(98*sy)
+                    hx=pet.center().x()-head_w//2
+                    hy=pet.top() if edge=='top' else (pet.bottom()-head_h+1)
+                    return QRect(hx,hy,head_w,head_h)
+                head_w=round(106*sx);head_h=round(146*sy)
+                hx=pet.left() if edge=='left' else (pet.right()-head_w+1)
+                hy=pet.center().y()-head_h//2
+                return QRect(hx,hy,head_w,head_h)
+        return super().bubble_anchor_rect()
+    def bubble_clamp_area(self,screen):
+        if self.is_typing_companion() and self.typing_companion is not None and self.typing_companion.get_peek_edge()!='none':
+            geo=screen.geometry();avail=screen.availableGeometry()
+            return QRect(geo.left(),avail.top(),geo.width(),max(1,geo.bottom()-avail.top()+1))
+        return super().bubble_clamp_area(screen)
     def position_bubble(self):
         if self.enhanced_ready and (self.bubble.size_transition.running or self.bubble.size_transition.preparing or self.bubble.size_transition.landing.image is not None):return
         if self.enhanced_ready and (self.settings.get('panel_detached') or not self.settings.get('character_visible',True)):
@@ -1257,7 +1315,23 @@ class DesktopPet(EnhancedPet):
         if not key:return
         if self._pending_material:raise ValueError('画质切换正在等待动作结束，请稍后切换角色')
         if key=='builtin':
-            if self.material_store.current is None:raise ValueError('请先在素材设置中下载并启用动画')
+            if self.material_store.current is None:
+                self.stop_walk();self.throwing=False;self.gate.state='idle'
+                self.sustained.cancel();self.continuous.clear()
+                if self.player:self.player.close()
+                self.asset_root=self.material_store.root
+                self.manifest={'idle':{'id':'unavailable','file':'unavailable.webp','durationMs':1000},'variants':[]}
+                self.idles=[self.manifest['idle']];self.variants=[]
+                self._materials_missing=True
+                self.reactions.set_actions(())
+                self.settings['character']='builtin'
+                prefs=dict(self.settings['character_preferences'].get('builtin',{}))
+                prefs.setdefault('typing_companion',True)
+                prefs.setdefault('character_visible',True)
+                self.apply_settings(prefs)
+                if self.bubble.report:self.bubble.report.animation.stop();self.bubble.report.hide()
+                if self.chat_window:self.chat_window.shutdown();self.chat_window.deleteLater();self.chat_window=None
+                return
             root=self.material_store.root
         else:
             root=(self.character_dir/key).resolve()
@@ -1285,7 +1359,11 @@ class DesktopPet(EnhancedPet):
             self.reactions.set_actions(item['id'] for item in all_items(self.manifest))
             self.gate.state='idle';self.idle();raise
         self.settings['character']=key
-        self.apply_settings(self.settings['character_preferences'].get(key,{}))
+        prefs=dict(self.settings['character_preferences'].get(key,{}))
+        if key!='builtin':
+            prefs['typing_companion']=False
+            prefs['character_visible']=True
+        self.apply_settings(prefs)
         if self.bubble.report:self.bubble.report.animation.stop();self.bubble.report.hide()
         if self.chat_window:self.chat_window.shutdown();self.chat_window.deleteLater();self.chat_window=None
 
@@ -1479,6 +1557,10 @@ class DesktopPet(EnhancedPet):
             self._cleanup_exit_pending=True;event.ignore();return
         if hasattr(self,'materials') and not self.materials.shutdown():
             if not self._material_exit_pending:self._material_exit_pending=True;self.materials.idle.connect(self.close)
+            event.ignore();return
+        if self.settings_dialog and getattr(self.settings_dialog,'pet_store_panel',None) and not self.settings_dialog.pet_store_panel.shutdown():
+            if not getattr(self,'_store_exit_pending',False):
+                self._store_exit_pending=True;self.settings_dialog.pet_store_panel.idle.connect(self.close)
             event.ignore();return
         if self.settings_dialog and self.settings_dialog.path_job and self.settings_dialog.path_job.isRunning():
             if not getattr(self,'_path_exit_pending',False):

@@ -223,6 +223,7 @@ class TypingCompanionRenderer:
 
         self.mouse_nx = 0.5
         self.mouse_ny = 0.5
+        self.mouse_mirror = True
         self.mouse_left = False
         self.mouse_right = False
         self.mouse_middle = False
@@ -296,16 +297,22 @@ class TypingCompanionRenderer:
         self._font_key_mod.setPixelSize(5)
         self._font_key_mod.setWeight(QFont.Weight.DemiBold)
 
-    def _peek_geometry(self) -> tuple[bool, float, float, float]:
-        """Single source of truth for screen-edge peek placement: (is_left, face_cx, face_cy, rot_deg)."""
-        is_left = self.peek_visual_edge == 'left'
+    def _peek_geometry(self) -> tuple[str, float, float, float]:
+        """Single source of truth for screen-edge peek placement: (edge, face_cx, face_cy, rot_deg)."""
+        edge = self.peek_visual_edge if self.peek_visual_edge in ('left', 'right', 'top', 'bottom') else 'left'
         peek_p = max(0.0, min(1.0, self.peek_amount))
         extra_pop = max(0.0, min(1.0, self.peek_hover)) * 13.0
         slide_out = (1.0 - peek_p) * 36.0
+        if edge == 'top':
+            mid_x = COMPANION_W * 0.50 + math.sin(self.breath_phase) * 0.85
+            return 'top', mid_x, 16.0 + extra_pop - slide_out, 180.0
+        if edge == 'bottom':
+            mid_x = COMPANION_W * 0.50 + math.sin(self.breath_phase) * 0.85
+            return 'bottom', mid_x, COMPANION_H - (18.0 + extra_pop) + slide_out, 0.0
         mid_y = COMPANION_H * 0.50 + 2.0 + math.sin(self.breath_phase) * 0.85
-        if is_left:
-            return True, 18.0 + extra_pop - slide_out, mid_y, 78.0
-        return False, COMPANION_W - (19.0 + extra_pop) + slide_out, mid_y, -76.0
+        if edge == 'left':
+            return 'left', 18.0 + extra_pop - slide_out, mid_y, 78.0
+        return 'right', COMPANION_W - (19.0 + extra_pop) + slide_out, mid_y, -76.0
 
     def is_peeking(self) -> bool:
         return self.peek_edge != 'none' or self.peek_amount > 0.35
@@ -620,8 +627,8 @@ class TypingCompanionRenderer:
         self._next_idle_act_at = now + random.uniform(8.5, 14.5)
 
     def set_peek_edge(self, edge: str, now: float) -> None:
-        """Lock or release KuroCat-style screen-edge magnetic wall-peek ('left' | 'right' | 'none')."""
-        nxt = edge if edge in ('left', 'right') else 'none'
+        """Lock or release KuroCat-style screen-edge magnetic wall-peek ('left' | 'right' | 'top' | 'bottom' | 'none')."""
+        nxt = edge if edge in ('left', 'right', 'top', 'bottom') else 'none'
         self.peek_preview_edge = 'none'
         if nxt != self.peek_edge:
             self.peek_edge = nxt
@@ -640,7 +647,7 @@ class TypingCompanionRenderer:
 
     def set_peek_preview(self, edge: str, now: float) -> None:
         """Live drag preview: preemptively tuck desk and peek sideways while dragged near an outer screen border."""
-        nxt = edge if edge in ('left', 'right') else 'none'
+        nxt = edge if edge in ('left', 'right', 'top', 'bottom') else 'none'
         if nxt != self.peek_preview_edge:
             self.peek_preview_edge = nxt
             if nxt != 'none':
@@ -799,8 +806,12 @@ class TypingCompanionRenderer:
 
     def _fx_anchor(self, side: str = 'either') -> tuple[float, float]:
         if self.peek_amount > 0.35:
-            is_left, _, cy, _ = self._peek_geometry()
-            fx = random.uniform(108.0, 126.0) if is_left else random.uniform(154.0, 172.0)
+            edge, cx, cy, _ = self._peek_geometry()
+            if edge == 'top':
+                return cx + random.uniform(-34.0, 34.0), random.uniform(96.0, 118.0)
+            if edge == 'bottom':
+                return cx + random.uniform(-34.0, 34.0), COMPANION_H - random.uniform(96.0, 118.0)
+            fx = random.uniform(108.0, 126.0) if edge == 'left' else random.uniform(154.0, 172.0)
             return fx, cy + random.uniform(-34.0, 26.0)
         if side == 'left' or (side == 'either' and random.random() < 0.5):
             return random.uniform(44.0, 56.0), random.uniform(62.0, 78.0)
@@ -1559,10 +1570,12 @@ class TypingCompanionRenderer:
         self.particles = [pt for pt in self.particles if pt.life > 0.0]
 
     def _mouse_local_pos(self) -> tuple[float, float]:
-        # Bailong sits facing the user (180° rotated desk): user moving top-left (0, 0)
-        # moves her mouse and paw toward bottom-right (+X, +Y) on screen.
-        mx = self.deck.MOUSE_LOCAL_X + (0.5 - self.mouse_nx) * 18.0
-        my = self.deck.MOUSE_LOCAL_Y + (0.5 - self.mouse_ny) * 12.0
+        # Bailong sits facing the user (180° rotated desk); mirrored mode moves opposite user cursor,
+        # while direct mode follows the same horizontal/vertical screen direction.
+        dx = (0.5 - self.mouse_nx) if self.mouse_mirror else (self.mouse_nx - 0.5)
+        dy = (0.5 - self.mouse_ny) if self.mouse_mirror else (self.mouse_ny - 0.5)
+        mx = self.deck.MOUSE_LOCAL_X + dx * 18.0
+        my = self.deck.MOUSE_LOCAL_Y + dy * 12.0
         return mx, my
 
     def _mouse_world_pos(self) -> tuple[float, float]:
@@ -1600,10 +1613,15 @@ class TypingCompanionRenderer:
         lx = x * (COMPANION_W / widget_w)
         ly = y * (COMPANION_H / widget_h)
         if self.peek_amount > 0.35:
-            is_left, _, cy, _ = self._peek_geometry()
+            edge, cx, cy, _ = self._peek_geometry()
             max_reach = 112.0 + self.peek_hover * 14.0
-            in_x = lx <= max_reach if is_left else lx >= (COMPANION_W - max_reach)
-            return in_x and abs(ly - cy) <= 92.0
+            if edge == 'left':
+                return lx <= max_reach and abs(ly - cy) <= 92.0
+            if edge == 'right':
+                return lx >= (COMPANION_W - max_reach) and abs(ly - cy) <= 92.0
+            if edge == 'top':
+                return ly <= max_reach and abs(lx - cx) <= 96.0
+            return ly >= (COMPANION_H - max_reach) and abs(lx - cx) <= 96.0
         dl = self.deck.world_to_local(QPointF(lx, ly))
         if QRectF(-100.0, -3.0, 220.0, 66.0).contains(dl):
             return True
@@ -1623,7 +1641,9 @@ class TypingCompanionRenderer:
         if self.peek_amount > 0.35:
             if not self.hit_test(x, y, widget_w, widget_h):
                 return 'none'
-            _, _, cy, _ = self._peek_geometry()
+            edge, cx, cy, _ = self._peek_geometry()
+            if edge in ('top', 'bottom'):
+                return 'head' if abs(lx - cx) <= 60.0 else 'body'
             return 'head' if abs(ly - cy) <= 58.0 else 'body'
         eye = self.eye_logical_pos()
         if math.hypot(lx - eye.x(), ly - (eye.y() - 16.0)) <= 48.0:
@@ -1699,8 +1719,8 @@ class TypingCompanionRenderer:
         now: float,
         peek_p: float,
     ) -> None:
-        """Render KuroCat-style screen-edge wall-peek: sideways peeking head + live gaze + cuffed paws gripping border."""
-        is_left, target_x, mid_y, rot_deg = self._peek_geometry()
+        """Render KuroCat-style screen-edge wall-peek: peeking head + live gaze + cuffed paws gripping border."""
+        edge, target_x, target_y, rot_deg = self._peek_geometry()
         draw_w = 220.0
         draw_h = 220.0
         piv_lx = self._eye_center_norm[0] * draw_w
@@ -1712,7 +1732,7 @@ class TypingCompanionRenderer:
 
         # Layer A: Peeking Q-version Bailong head & live eye-tracking rotated out from screen edge
         painter.save()
-        painter.translate(target_x, mid_y)
+        painter.translate(target_x, target_y)
         painter.rotate(rot_deg)
         dest = QRectF(-piv_lx, -piv_ly, draw_w, draw_h)
         has_live_layers = (
@@ -1740,35 +1760,58 @@ class TypingCompanionRenderer:
                 painter.drawPixmap(dest, pm, QRectF(pm.rect()))
         painter.restore()
 
-        # Layer B: Two original-art cuffed chibi paws gripping flush around the vertical screen border
+        # Layer B: Two original-art cuffed chibi paws gripping flush around the active screen border
         if peek_p > 0.20:
             sprites = self.ensure_sprites()
             paw_alpha = max(0.0, min(1.0, (peek_p - 0.20) / 0.35))
             paw_slide = (1.0 - min(1.0, peek_p)) * 22.0
             paw_scale = 0.45
-            edge_x = 0.0 if is_left else COMPANION_W
-            dir_sign = 1.0 if is_left else -1.0
             painter.save()
             painter.setOpacity(paw_alpha)
-            for idx, (paw_key, y_off, rot_local) in enumerate((
-                ('bongo_paw_l', -64.0, -86.0),
-                ('bongo_paw_r', 66.0, -94.0),
-            )):
-                paw_pm = sprites.get(paw_key)
-                if paw_pm is None or paw_pm.isNull():
-                    continue
-                pw_w = paw_pm.width() * paw_scale
-                pw_h = paw_pm.height() * paw_scale
-                bob = math.sin(self.elapsed * 2.4 + (0.0 if idx == 0 else math.pi)) * 1.0
-                px = edge_x + dir_sign * (13.0 + self.peek_hover * 3.0 - paw_slide)
-                py = mid_y + y_off + bob
-                painter.save()
-                painter.translate(px, py)
-                if not is_left:
-                    painter.scale(-1.0, 1.0)
-                painter.rotate(rot_local)
-                painter.drawPixmap(QRectF(-pw_w * 0.5, -pw_h * 0.46, pw_w, pw_h), paw_pm, QRectF(paw_pm.rect()))
-                painter.restore()
+            if edge in ('top', 'bottom'):
+                is_top = edge == 'top'
+                edge_y = 0.0 if is_top else COMPANION_H
+                dir_sign = 1.0 if is_top else -1.0
+                for idx, (paw_key, x_off, rot_local, mirror_x) in enumerate((
+                    ('bongo_paw_l', -62.0, -8.0, False),
+                    ('bongo_paw_r', 62.0, -8.0, True),
+                )):
+                    paw_pm = sprites.get(paw_key)
+                    if paw_pm is None or paw_pm.isNull():
+                        continue
+                    pw_w = paw_pm.width() * paw_scale
+                    pw_h = paw_pm.height() * paw_scale
+                    bob = math.sin(self.elapsed * 2.4 + (0.0 if idx == 0 else math.pi)) * 1.0
+                    px = target_x + x_off + bob
+                    py = edge_y + dir_sign * (13.0 + self.peek_hover * 3.0 - paw_slide)
+                    painter.save()
+                    painter.translate(px, py)
+                    painter.scale(-1.0 if mirror_x else 1.0, -1.0 if is_top else 1.0)
+                    painter.rotate(rot_local)
+                    painter.drawPixmap(QRectF(-pw_w * 0.5, -pw_h * 0.46, pw_w, pw_h), paw_pm, QRectF(paw_pm.rect()))
+                    painter.restore()
+            else:
+                is_left = edge == 'left'
+                edge_x = 0.0 if is_left else COMPANION_W
+                dir_sign = 1.0 if is_left else -1.0
+                for idx, (paw_key, y_off, rot_local, mirror_y) in enumerate((
+                    ('bongo_paw_l', -64.0, 94.0, False),
+                    ('bongo_paw_r', 66.0, 94.0, True),
+                )):
+                    paw_pm = sprites.get(paw_key)
+                    if paw_pm is None or paw_pm.isNull():
+                        continue
+                    pw_w = paw_pm.width() * paw_scale
+                    pw_h = paw_pm.height() * paw_scale
+                    bob = math.sin(self.elapsed * 2.4 + (0.0 if idx == 0 else math.pi)) * 1.0
+                    px = edge_x + dir_sign * (13.0 + self.peek_hover * 3.0 - paw_slide)
+                    py = target_y + y_off + bob
+                    painter.save()
+                    painter.translate(px, py)
+                    painter.scale(1.0 if is_left else -1.0, -1.0 if mirror_y else 1.0)
+                    painter.rotate(rot_local)
+                    painter.drawPixmap(QRectF(-pw_w * 0.5, -pw_h * 0.46, pw_w, pw_h), paw_pm, QRectF(paw_pm.rect()))
+                    painter.restore()
             painter.restore()
 
         painter.restore()

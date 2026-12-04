@@ -193,9 +193,13 @@ class Pet(QWidget):
     def snapshot_frame(self):
         pixmap=QPixmap(self.frame_size,self.frame_size);pixmap.fill(Qt.GlobalColor.transparent)
         painter=QPainter(pixmap);self.draw_frame(painter,QRectF(pixmap.rect()));painter.end();return pixmap
+    def bubble_anchor_rect(self):
+        return self.frameGeometry()
+    def bubble_clamp_area(self,screen):
+        return screen.availableGeometry()
     def position_bubble(self):
         screen=QApplication.screenAt(self.frameGeometry().center()) or QApplication.primaryScreen()
-        area=screen.availableGeometry();pet=self.frameGeometry()
+        area=self.bubble_clamp_area(screen);pet=self.bubble_anchor_rect()
         width,height=self.bubble.width(),self.bubble.height();gap=12
         if not getattr(self.bubble,'is_quota_result',False):
             x=max(area.left(),min(pet.center().x()-width//2,area.right()-width+1))

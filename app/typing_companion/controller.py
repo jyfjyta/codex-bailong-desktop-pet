@@ -121,6 +121,7 @@ class TypingCompanionController(QObject):
 
     def apply_options(self, settings: dict) -> None:
         self.renderer.show_key_bubbles = bool(settings.get('tc_key_bubbles', True))
+        self.renderer.mouse_mirror = bool(settings.get('tc_mouse_mirror', True))
         if self._privacy_guard is not None:
             self._privacy_guard.enabled = bool(settings.get('tc_privacy_guard', True))
         self.renderer.set_trigger_expressions(settings.get('tc_trigger_expressions'))

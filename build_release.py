@@ -57,7 +57,7 @@ def build(legacy_formats=False,application_only=True):
     catalog=build_materials()
     tls_data=ssl_runtime_data()
     subprocess.run([sys.executable,'-m','PyInstaller','--noconfirm','--windowed','--icon',str(ROOT/'app/branding/bailong.ico'),'--onedir','--name','BailongEnhanced','--distpath','release','--workpath','build','--specpath','build','--paths','app','--exclude-module','imageio_ffmpeg',
-        '--hidden-import','typing_companion','--hidden-import','win_input_hook','--hidden-import','privacy_guard','--hidden-import','antigravity_adapter',
+        '--hidden-import','typing_companion','--hidden-import','win_input_hook','--hidden-import','privacy_guard','--hidden-import','antigravity_adapter','--hidden-import','pet_store','--hidden-import','pet_store_ui',
         *tls_data,'app/enhanced.py'],cwd=ROOT,check=True)
     release=ROOT/'release/BailongEnhanced'
     (release/'app/branding').mkdir(parents=True,exist_ok=True)

@@ -142,8 +142,23 @@ def validate_character(root):
         if not 50<=duration<=60000:raise ValueError('每段动画时长需在50毫秒至60秒之间')
         if path.suffix.lower()!='.webm':
             with Image.open(path) as im:
-                if im.width*im.height>16777216:raise ValueError('动画分辨率过大')
-                for frame in range(im.n_frames):im.seek(frame);im.load()
+                sheet=item.get('spritesheet')
+                if isinstance(sheet,dict):
+                    try:
+                        fw=int(sheet.get('frameWidth') or sheet.get('frame_width') or 0)
+                        fh=int(sheet.get('frameHeight') or sheet.get('frame_height') or 0)
+                        cols=int(sheet.get('columns') or sheet.get('cols') or 0)
+                        cnt=int(sheet.get('frameCount') or sheet.get('frame_count') or 0)
+                    except (TypeError,ValueError):
+                        raise ValueError('精灵表参数无效')
+                    if fw<=0 or fh<=0 or cols<=0 or cnt<=0 or fw*fh>16777216:
+                        raise ValueError('精灵表分辨率无效')
+                    rows=(cnt+cols-1)//cols
+                    if im.width<cols*fw or im.height<rows*fh:
+                        raise ValueError('精灵表尺寸与帧数不匹配')
+                else:
+                    if im.width*im.height>16777216:raise ValueError('动画分辨率过大')
+                    for frame in range(im.n_frames):im.seek(frame);im.load()
         scale=float(item.get('renderScale',1))
         if not .1<=scale<=3:raise ValueError('素材缩放参数无效')
         offset=item.get('renderOffset',[0,0])

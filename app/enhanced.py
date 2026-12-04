@@ -502,10 +502,11 @@ class EnhancedPet(Pet):
     def position_bubble(self):
         if not self.enhanced_ready:return super().position_bubble()
         screen=QApplication.screenAt(self.frameGeometry().center()) or QApplication.primaryScreen()
-        area=screen.availableGeometry()
-        x=self.x()+(self.width()-self.bubble.width())//2
-        y=self.y()-self.bubble.height()-8
-        if self.y()-self.bubble.placement_height()-8<area.top():y=self.y()+self.height()+8
+        area=self.bubble_clamp_area(screen)
+        anchor=self.bubble_anchor_rect()
+        x=anchor.x()+(anchor.width()-self.bubble.width())//2
+        y=anchor.y()-self.bubble.height()-8
+        if anchor.y()-self.bubble.placement_height()-8<area.top():y=anchor.y()+anchor.height()+8
         x=max(area.left(),min(x,area.right()-self.bubble.width()+1))
         reserve=self.bubble.report.reserved_height()+6 if self.bubble.report and self.bubble.report.requested else 0
         y=max(area.top()+reserve,min(y,area.bottom()-self.bubble.height()+1))
