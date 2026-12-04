@@ -778,13 +778,70 @@ class DesktopPet(EnhancedPet):
         try:super().on_reset_feed(snapshot,alerts,fresh)
         finally:self._priority=0
 
+    _BAILONG_STD_BASE=256
+    _BAILONG_STD_TOP=21.0/256.0
+    _BAILONG_STD_BOTTOM=238.0/256.0
+    _BAILONG_STD_HEIGHT=(238.0-21.0)/256.0
+
+    def _character_visual_metrics(self):
+        """Return cached (top_frac, bottom_frac) of the opaque character body inside a rendered square frame."""
+        default_std=(self._BAILONG_STD_TOP,self._BAILONG_STD_BOTTOM)
+        is_aboutme=(self.manifest.get('source') or {}).get('store')=='hunmer/aboutme-pets'
+        fallback=(0.19,0.965) if is_aboutme else default_std
+        if getattr(self,'_materials_missing',False) or not isinstance(self.manifest,dict):
+            return fallback
+        idle=self.manifest.get('idle')
+        if not isinstance(idle,dict):
+            return fallback
+        rel=idle.get('playbackFile') or idle.get('file')
+        if not rel:
+            return fallback
+        path=Path(self.asset_root)/rel
+        try:
+            st=path.stat()
+        except OSError:
+            return fallback
+        sheet=StreamPlayer._normalize_spritesheet(idle.get('spritesheet'))
+        cache=getattr(self,'_visual_metrics_cache',None)
+        if cache is None:
+            cache={};self._visual_metrics_cache=cache
+        key=(str(path.resolve()),st.st_mtime_ns,sheet)
+        if key in cache:
+            return cache[key]
+        metrics=fallback
+        try:
+            from PIL import Image
+            probe=256
+            with Image.open(path) as im:
+                im.load()
+                if sheet is not None:
+                    raw=StreamPlayer._render_sheet_frame(im.convert('RGBA'),sheet,0,probe)
+                    rgba=Image.frombytes('RGBA',(probe,probe),raw)
+                else:
+                    rgba=im.convert('RGBA').resize((probe,probe),Image.Resampling.LANCZOS)
+            alpha=rgba.getchannel('A').point(lambda a:255 if a>=24 else 0)
+            bb=alpha.getbbox()
+            if bb and bb[3]>bb[1]:
+                top_f=max(0.0,min(0.65,bb[1]/probe))
+                bot_f=max(top_f+0.25,min(1.0,bb[3]/probe))
+                metrics=(top_f,bot_f)
+        except Exception:
+            metrics=fallback
+        cache[key]=metrics
+        return metrics
+
     def _character_base_size(self):
         base_scale=self.manifest.get('baseScale')
-        if base_scale is None and (self.manifest.get('source') or {}).get('store')=='hunmer/aboutme-pets':
-            base_scale=1.20
-        try:factor=float(base_scale or 1.0)
-        except (TypeError,ValueError):factor=1.0
-        return round(256*max(.5,min(2.,factor)))
+        if base_scale is not None:
+            try:factor=float(base_scale or 1.0)
+            except (TypeError,ValueError):factor=1.0
+            return round(self._BAILONG_STD_BASE*max(.5,min(2.,factor)))
+        top_f,bot_f=self._character_visual_metrics()
+        vis_h=bot_f-top_f
+        if 0.35<=vis_h<=0.98 and abs(vis_h-self._BAILONG_STD_HEIGHT)>0.015:
+            factor=max(.85,min(1.35,self._BAILONG_STD_HEIGHT/vis_h))
+            return round(self._BAILONG_STD_BASE*factor)
+        return self._BAILONG_STD_BASE
 
     def apply_settings(self,values,save=True):
         from quick_actions import website_url
@@ -1055,6 +1112,18 @@ class DesktopPet(EnhancedPet):
                 hx=pet.left() if edge=='left' else (pet.right()-head_w+1)
                 hy=pet.center().y()-head_h//2
                 return QRect(hx,hy,head_w,head_h)
+        if not self.is_typing_companion() and not getattr(self,'_materials_missing',False):
+            pet=self.frameGeometry()
+            top_f,bot_f=self._character_visual_metrics()
+            std_unit=self._BAILONG_STD_BASE*float(self.settings.get('scale',1.0) or 1.0)
+            std_top=round(self._BAILONG_STD_TOP*std_unit)
+            std_bot=round((1.0-self._BAILONG_STD_BOTTOM)*std_unit)
+            actual_top=round(top_f*pet.height())
+            actual_bot=round((1.0-bot_f)*pet.height())
+            trim_top=max(0,actual_top-std_top)
+            trim_bot=max(0,actual_bot-std_bot)
+            if trim_top or trim_bot:
+                return QRect(pet.left(),pet.top()+trim_top,pet.width(),max(1,pet.height()-trim_top-trim_bot))
         return super().bubble_anchor_rect()
     def bubble_clamp_area(self,screen):
         if self.is_typing_companion() and self.typing_companion is not None and self.typing_companion.get_peek_edge()!='none':

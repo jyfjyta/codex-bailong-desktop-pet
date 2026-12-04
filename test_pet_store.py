@@ -391,12 +391,12 @@ class SpritesheetAndStoreTests(unittest.TestCase):
                     self.assertFalse(panel.core_btn.isEnabled())
                 panel._update_selected_info()
 
-                # Switching to store character applies 1.20x base size parity (307x307 at scale 1.0)
+                # Switching to store character auto-calibrates base size to match Bailong visual height
                 panel._switch_selected()
                 self.assertEqual(pet.settings['character'], 'aboutme-dsh-pet')
                 self.assertFalse(pet.settings['typing_companion'])
-                self.assertEqual(pet._character_base_size(), 307)
-                self.assertEqual((pet.width(), pet.height()), (307, 307))
+                self.assertGreater(pet._character_base_size(), 256)
+                self.assertEqual((pet.width(), pet.height()), (pet._character_base_size(), pet._character_base_size()))
 
                 panel._switch_to_typing_companion()
                 self.assertEqual(pet.settings['character'], 'builtin')
@@ -419,6 +419,97 @@ class SpritesheetAndStoreTests(unittest.TestCase):
                 self.assertIs(s.material_panel, s.pet_store_panel.material_panel)
                 panel.shutdown()
                 pet.close()
+            finally:
+                for pt in reversed(patches):
+                    pt.stop()
+
+    def test_store_characters_match_bailong_visual_height_and_panel_gap(self) -> None:
+        from PySide6.QtWidgets import QApplication
+        from desktop import DesktopPet
+        qt_app = QApplication.instance() or QApplication([])
+
+        with tempfile.TemporaryDirectory() as folder:
+            tmp = Path(folder)
+            chars = tmp / 'characters'
+
+            # 1) Bailong gold-standard frame (256x256, opaque y = 21..238 -> 8.2%..93.0%)
+            bailong_dir = chars / 'bailong-ref'
+            bailong_dir.mkdir(parents=True)
+            b_img = Image.new('RGBA', (256, 256), (0, 0, 0, 0))
+            b_img.paste(Image.new('RGBA', (224, 217), (240, 230, 255, 255)), (16, 21))
+            b_img.save(bailong_dir / 'idle.webp', 'WEBP', lossless=True)
+            (bailong_dir / '素材清单.json').write_text(json.dumps({
+                'character': '白龙标准',
+                'idle': {'id': 'idle', 'name': '待机', 'file': 'idle.webp', 'durationMs': 1000},
+                'variants': [],
+            }, ensure_ascii=False), encoding='utf-8')
+
+            # 2) Gemini-like aboutme-pets spritesheet (640x360, cropWidth=396, raw bbox y=22..323)
+            gem_dir = chars / 'aboutme-gemini-sim'
+            gem_dir.mkdir(parents=True)
+            g_img = Image.new('RGBA', (640, 360), (0, 0, 0, 0))
+            g_img.paste(Image.new('RGBA', (228, 301), (180, 130, 255, 255)), (206, 22))
+            g_img.save(gem_dir / 'idle.webp', 'WEBP', lossless=True)
+            (gem_dir / '素材清单.json').write_text(json.dumps({
+                'character': 'Gemini 模拟',
+                'source': {'store': 'hunmer/aboutme-pets', 'petId': 'gemini-pet'},
+                'idle': {
+                    'id': 'idle', 'name': '待机', 'file': 'idle.webp', 'durationMs': 1000,
+                    'spritesheet': {'frameWidth': 640, 'frameHeight': 360, 'columns': 1, 'rows': 1, 'frameCount': 1, 'fps': 12, 'cropWidth': 396, 'flipX': True},
+                },
+                'variants': [],
+            }, ensure_ascii=False), encoding='utf-8')
+
+            # 3) Claude-like aboutme-pets spritesheet (640x360, cropWidth=396, raw bbox y=40..321)
+            cld_dir = chars / 'aboutme-claude-sim'
+            cld_dir.mkdir(parents=True)
+            c_img = Image.new('RGBA', (640, 360), (0, 0, 0, 0))
+            c_img.paste(Image.new('RGBA', (238, 281), (255, 190, 140, 255)), (206, 40))
+            c_img.save(cld_dir / 'idle.webp', 'WEBP', lossless=True)
+            (cld_dir / '素材清单.json').write_text(json.dumps({
+                'character': 'Claude 模拟',
+                'source': {'store': 'hunmer/aboutme-pets', 'petId': 'claude-pet'},
+                'idle': {
+                    'id': 'idle', 'name': '待机', 'file': 'idle.webp', 'durationMs': 1000,
+                    'spritesheet': {'frameWidth': 640, 'frameHeight': 360, 'columns': 1, 'rows': 1, 'frameCount': 1, 'fps': 12, 'cropWidth': 396, 'flipX': True},
+                },
+                'variants': [],
+            }, ensure_ascii=False), encoding='utf-8')
+
+            patches = [
+                patch('enhanced.CONFIG', tmp / 'settings.json'),
+                patch('enhanced.STATE_DIR', tmp),
+                patch('desktop.CONFIG', tmp / 'settings.json'),
+                patch('desktop.STATE_DIR', tmp),
+            ]
+            for pt in patches:
+                pt.start()
+            try:
+                pet = DesktopPet(monitor=False)
+                try:
+                    results = {}
+                    for key in ('bailong-ref', 'aboutme-gemini-sim', 'aboutme-claude-sim'):
+                        pet.switch_character(key)
+                        pet.apply_settings({'scale': 0.8, 'typing_companion': False, 'bubble': True, 'panel_detached': False})
+                        pet.move(300, 350)
+                        pet.bubble.redraw()
+                        pet.position_bubble()
+                        qt_app.processEvents()
+                        top_f, bot_f = pet._character_visual_metrics()
+                        vis_h = (bot_f - top_f) * pet.height()
+                        head_y = pet.frameGeometry().top() + top_f * pet.height()
+                        panel_gap = head_y - (pet.bubble.geometry().bottom() + 1)
+                        results[key] = (pet._character_base_size(), vis_h, panel_gap)
+
+                    b_base, b_vis_h, b_gap = results['bailong-ref']
+                    self.assertEqual(b_base, 256)
+                    for key in ('aboutme-gemini-sim', 'aboutme-claude-sim'):
+                        _, vis_h, gap = results[key]
+                        self.assertAlmostEqual(vis_h, b_vis_h, delta=3.0, msg=f'{key} visual height {vis_h:.1f} != Bailong {b_vis_h:.1f}')
+                        self.assertAlmostEqual(gap, b_gap, delta=3.0, msg=f'{key} panel gap {gap:.1f} != Bailong {b_gap:.1f}')
+                finally:
+                    pet.close()
+                    qt_app.processEvents()
             finally:
                 for pt in reversed(patches):
                     pt.stop()
