@@ -13,7 +13,8 @@ from PySide6.QtWidgets import QApplication
 
 from .layout import COMPANION_H, COMPANION_W
 from .renderer import TypingCompanionRenderer
-from .skins import resolve_skin
+from .skins import effective_trigger_expressions, resolve_skin, resolve_skin_sound
+from .speech_bubble import CompanionSpeechBubble
 
 CODING_AUTO_VKS: tuple[int, ...] = (
     0x41, 0x43, 0x44, 0x45, 0x46, 0x49, 0x4C, 0x4E, 0x4F, 0x50,
@@ -42,6 +43,9 @@ class TypingCompanionController(QObject):
         super().__init__(pet_widget)
         self.pet = pet_widget
         self.renderer = TypingCompanionRenderer(asset_dir=asset_dir)
+        self.speech_bubble = CompanionSpeechBubble()
+        self._last_speech_at = -100.0
+        self._last_speech_by_key: dict[str, str] = {}
         self.active = False
         self._paused = False
         self._wakeup_queued = False
@@ -88,6 +92,7 @@ class TypingCompanionController(QObject):
         self.pet.update()
 
     def stop(self) -> None:
+        self.hide_speech_bubble()
         if not self.active:
             return
         self.active = False
@@ -98,6 +103,7 @@ class TypingCompanionController(QObject):
         self.renderer.reset_transient(time.perf_counter())
 
     def pause(self) -> None:
+        self.hide_speech_bubble()
         if not self.active or self._paused:
             return
         self._paused = True
@@ -124,11 +130,101 @@ class TypingCompanionController(QObject):
         self.renderer.mouse_mirror = bool(settings.get('tc_mouse_mirror', True))
         if self._privacy_guard is not None:
             self._privacy_guard.enabled = bool(settings.get('tc_privacy_guard', True))
-        self.renderer.set_trigger_expressions(settings.get('tc_trigger_expressions'))
         skin = resolve_skin(settings.get('tc_skin'))
-        if self.renderer.set_skin(skin['id'], skin['dir'], skin.get('meta')):
+        skin_changed = self.renderer.set_skin(skin['id'], skin['dir'], skin.get('meta'))
+        overrides = settings.get('tc_trigger_overrides') if isinstance(settings, dict) else None
+        if isinstance(overrides, dict):
+            eff_triggers = effective_trigger_expressions(self.renderer.persona, overrides)
+        else:
+            eff_triggers = settings.get('tc_trigger_expressions')
+        self.renderer.set_trigger_expressions(eff_triggers)
+        if skin_changed or not settings.get('bubble', True) or not settings.get('commentary', True):
+            self.hide_speech_bubble()
+        if skin_changed:
+            self._last_speech_by_key.clear()
             self._ensure_fast_clock()
             self.pet.update()
+
+    def resolve_click_sound_path(self) -> Path | None:
+        if self.renderer.privacy_mode:
+            return None
+        if self.renderer.trigger_expressions.get('click', 'random') == 'none':
+            return None
+        return resolve_skin_sound(self.renderer.skin_dir, self.renderer.persona)
+
+    def _speech_anchor_and_bounds(self):
+        anchor = self.pet.frameGeometry()
+        screen = QApplication.screenAt(anchor.center()) or QApplication.primaryScreen()
+        screen_rect = screen.availableGeometry() if screen is not None else anchor.adjusted(-400, -300, 400, 300)
+        avoid = None
+        bubble = getattr(self.pet, 'bubble', None)
+        if bubble is not None and bubble.isVisible():
+            avoid = bubble.frameGeometry()
+        return anchor, avoid, screen_rect
+
+    def hide_speech_bubble(self) -> None:
+        if getattr(self, 'speech_bubble', None) is not None:
+            self.speech_bubble.dismiss()
+
+    def reposition_speech_bubble(self) -> None:
+        sb = getattr(self, 'speech_bubble', None)
+        if sb is None or not sb.isVisible():
+            return
+        anchor, avoid, screen_rect = self._speech_anchor_and_bounds()
+        sb.reposition(anchor, avoid, screen_rect, peek_edge=self.renderer.peek_edge)
+
+    def _maybe_speak_persona(self, event_key: str, now: float | None = None, *, force: bool = False) -> bool:
+        if not self.active or self._paused or self.renderer.privacy_mode:
+            return False
+        settings = getattr(self.pet, 'settings', {}) or {}
+        if not settings.get('bubble', True) or not settings.get('commentary', True):
+            return False
+        if getattr(self.pet, '_desktop_hidden', False) or not self.pet.isVisible():
+            return False
+        lines_map = self.renderer.persona.get('lines') if isinstance(self.renderer.persona, dict) else None
+        pool = lines_map.get(event_key) if isinstance(lines_map, dict) else None
+        if not pool:
+            return False
+        ts = time.perf_counter() if now is None else float(now)
+        if not force:
+            if event_key == 'poke_hiss':
+                cooldown = 2.0
+            elif event_key == 'click':
+                cooldown = 2.2
+            elif event_key in ('ai_complete', 'ai_error'):
+                cooldown = 0.0
+            else:
+                cooldown = 3.5
+            if (ts - self._last_speech_at) < cooldown:
+                return False
+        last_txt = self._last_speech_by_key.get(event_key)
+        choices = [ln for ln in pool if ln != last_txt] or list(pool)
+        line = random.choice(choices)
+        self._last_speech_at = ts
+        self._last_speech_by_key[event_key] = line
+        duration_ms = 4000 if event_key in ('ai_complete', 'ai_error', 'idle_talk') else 3400
+        anchor, avoid, screen_rect = self._speech_anchor_and_bounds()
+        self.speech_bubble.show_line(
+            line,
+            anchor,
+            avoid,
+            screen_rect,
+            duration_ms=duration_ms,
+            peek_edge=self.renderer.peek_edge,
+            on_top=bool(settings.get('on_top', True)),
+        )
+        return True
+
+    def _consume_persona_events(self, now: float) -> None:
+        events = self.renderer.drain_persona_events()
+        if not events:
+            return
+        # Prioritize poke_hiss over regular click/ear_touch when multiple queued in same tick
+        chosen = 'poke_hiss' if 'poke_hiss' in events else events[-1]
+        self._maybe_speak_persona(chosen, now=now)
+
+    def maybe_speak_idle_talk(self, now: float | None = None) -> bool:
+        return self._maybe_speak_persona('idle_talk', now=now, force=True)
 
     def reconnect_permissions(self) -> None:
         if sys.platform == 'darwin':
@@ -145,19 +241,23 @@ class TypingCompanionController(QObject):
             self._codex_working = False
             self._sync_auto_typing()
             if self.active and not self._paused:
+                now = time.perf_counter()
                 expr = self.renderer.trigger_expressions.get('ai_complete', 'starry')
-                if self.renderer.trigger_by_name(expr, time.perf_counter(), 2.8) is not None:
+                if self.renderer.trigger_by_name(expr, now, 2.8) is not None:
                     self._ensure_fast_clock()
                     self.pet.update()
+                self._maybe_speak_persona('ai_complete', now=now, force=True)
             return
         if kind in ('error', 'failed'):
             self._codex_working = False
             self._sync_auto_typing()
             if self.active and not self._paused:
+                now = time.perf_counter()
                 expr = self.renderer.trigger_expressions.get('ai_error', 'angry')
-                if self.renderer.trigger_by_name(expr, time.perf_counter(), 2.8) is not None:
+                if self.renderer.trigger_by_name(expr, now, 2.8) is not None:
                     self._ensure_fast_clock()
                     self.pet.update()
+                self._maybe_speak_persona('ai_error', now=now, force=True)
             return
         if kind == 'status':
             state = event.get('state', 'idle')
@@ -172,24 +272,27 @@ class TypingCompanionController(QObject):
         zone = self.renderer.hover_zone(pos.x(), pos.y(), w, h)
         if self.renderer.is_peeking():
             self.set_peek_hovered(zone != 'none')
-        if zone in ('head', 'cheek') and prev_pos is not None:
+        if zone in ('ear', 'head', 'cheek') and prev_pos is not None:
             now = time.perf_counter()
             dx, dy = pos.x() - prev_pos.x(), pos.y() - prev_pos.y()
-            changed = (
-                self.renderer.on_head_stroke(dx, dy, now)
-                if zone == 'head'
-                else self.renderer.on_cheek_stroke(dx, dy, now)
-            )
+            if zone == 'ear':
+                changed = self.renderer.on_ear_stroke(dx, dy, now)
+            elif zone == 'head':
+                changed = self.renderer.on_head_stroke(dx, dy, now)
+            else:
+                changed = self.renderer.on_cheek_stroke(dx, dy, now)
+            self._consume_persona_events(now)
             if changed:
                 self._ensure_fast_clock()
                 self.pet.update()
-        return zone in ('head', 'cheek')
+        return zone in ('ear', 'head', 'cheek')
 
     def on_single_click(self) -> None:
         if not self.active or self._paused:
             return
         now = time.perf_counter()
         self.renderer.on_pet_click(now)
+        self._consume_persona_events(now)
         self._ensure_fast_clock()
         self.pet.update()
 
@@ -199,6 +302,8 @@ class TypingCompanionController(QObject):
         now = time.perf_counter()
         self._drag_last_win_pos = (int(self.pet.x()), int(self.pet.y())) if active else None
         self.renderer.set_dragging(active, now, land_fx=land_fx)
+        self._consume_persona_events(now)
+        self.reposition_speech_bubble()
         self._ensure_fast_clock()
         self.pet.update()
 
@@ -206,6 +311,7 @@ class TypingCompanionController(QObject):
         if not self.active or self._paused:
             return
         self.renderer.set_peek_edge(edge, time.perf_counter())
+        self.reposition_speech_bubble()
         self._ensure_fast_clock()
         self.pet.update()
 
@@ -356,6 +462,7 @@ class TypingCompanionController(QObject):
         now = time.perf_counter()
         self.renderer.set_privacy_mode(active, now)
         if active:
+            self.hide_speech_bubble()
             self._release_virtual_key(now)
         self._ensure_fast_clock()
         self.pet.update()
@@ -425,6 +532,7 @@ class TypingCompanionController(QObject):
                 self.renderer.on_mouse_button(ev[1], False, now)
             elif kind == 'mouse_wheel':
                 self.renderer.on_mouse_wheel(ev[1], now)
+        self._consume_persona_events(now)
         return had_any
 
     def _drain_and_step(self) -> None:

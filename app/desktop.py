@@ -412,8 +412,14 @@ class DesktopPet(EnhancedPet):
     def single_click(self):
         self.last_click=None;self.press_feedback=time.monotonic()
         if self.is_typing_companion():
-            if self.settings.get('sound',True):self.play_click_sound()
-            self.ensure_typing_companion().on_single_click();return
+            tc=self.ensure_typing_companion()
+            if (self.settings.get('sound',True)
+                and not tc.renderer.privacy_mode
+                and tc.renderer.trigger_expressions.get('click','random')!='none'):
+                self._interaction_sound=True
+                try:self.play_click_sound(tc.resolve_click_sound_path())
+                finally:self._interaction_sound=False
+            tc.on_single_click();return
         pool=self.manifest.get('clickAnimations') or [v for v in self.variants if v['id'] in ('01','08','09','10','11','17','20','26') ] or self.variants or self.idles
         self.choose(random.choice(pool),interactive=True)
 
@@ -524,10 +530,19 @@ class DesktopPet(EnhancedPet):
             self.next_talk=now+random.uniform(self.settings['talk_min'],self.settings['talk_max'])
             busy=self.last_activity.get('active',0)>0 or self.last_activity.get('state') in ('working','thinking','responding')
             if self.settings['self_talk'] and self.settings['talk_lines'] and now>=self.status_hold and (not self.settings['talk_quiet'] or not busy):
-                self._priority=1
-                self._allow_talk_busy=not self.settings['talk_quiet']
-                try:self.say(random.choice(self.settings['talk_lines']),5000)
-                finally:self._priority=0;self._allow_talk_busy=False
+                use_persona_idle=(
+                    self.is_typing_companion()
+                    and self.typing_companion is not None
+                    and self.settings['talk_lines']==DEFAULTS['talk_lines']
+                    and bool((self.typing_companion.renderer.persona.get('lines') or {}).get('idle_talk'))
+                )
+                if use_persona_idle:
+                    self.typing_companion.maybe_speak_idle_talk()
+                else:
+                    self._priority=1
+                    self._allow_talk_busy=not self.settings['talk_quiet']
+                    try:self.say(random.choice(self.settings['talk_lines']),5000)
+                    finally:self._priority=0;self._allow_talk_busy=False
 
     def note_triple_click(self,point):
         now=time.monotonic();last=getattr(self,'_triple_at',0)
@@ -627,6 +642,7 @@ class DesktopPet(EnhancedPet):
                 tc=self.ensure_typing_companion()
                 if not getattr(self,'_tc_dragging',False):
                     self._tc_dragging=True;tc.set_dragging(True)
+                tc.reposition_speech_bubble()
                 cur_prev=getattr(self,'_tc_peek_preview','none')
                 edge,_=self._outer_screen_edge(enter_margin=18,exit_margin=36,current=cur_prev)
                 if edge!='none':
@@ -1057,6 +1073,8 @@ class DesktopPet(EnhancedPet):
         super().position_bubble()
         if self.enhanced_ready and self.bubble.panel_page!='status':self.bubble._editor_positioned=True
         if self.enhanced_ready and not self.card_surface_visible():self.bubble.hide()
+        if self.is_typing_companion() and self.typing_companion is not None:
+            self.typing_companion.reposition_speech_bubble()
     def can_raise_bubble(self):
         if self._video_yielded or self.dragging or self.throwing or self.walking:return False
         # Owned panels stay above the pet. Periodic bubble updates must not

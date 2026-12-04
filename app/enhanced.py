@@ -586,9 +586,9 @@ class EnhancedPet(Pet):
         self.last_click=None
         if self.variants:self.choose(random.choice(self.variants),interactive=True)
 
-    def play_click_sound(self):
+    def play_click_sound(self,sound_path=None):
         if self.enhanced_ready and self.sound and self._interaction_sound:
-            super().play_click_sound()
+            super().play_click_sound(sound_path)
 
     def apply_cached_antigravity_quota(self):
         if self.linkage_provider()!='antigravity':return False
@@ -648,12 +648,24 @@ class EnhancedPet(Pet):
             if hasattr(self,'update_connection_health'):
                 self.update_connection_health({'quota':dict(state='degraded',code='ag_rate_limited',success_at=time.time())})
         else:
-            self.quota_windows=[];self.quota_observed=time.time();self.quota_source='antigravity'
-            self.bubble.windows=[]
-            self.bubble.quota_caption='Antigravity 桌面端 · 状态与本机 Token 已联动'
-            self.bubble.redraw();self.position_bubble()
+            health_code=code or 'ag_desktop_only'
+            if health_code in ('network','timeout') and self.quota_windows:
+                note='网络暂不可达 · 下方为上次记录' if health_code=='network' else '查询超时 · 下方为上次记录'
+                self.bubble.quota_caption=f'Antigravity · {note}'
+                self.bubble.redraw();self.position_bubble()
+            else:
+                self.quota_windows=[];self.quota_observed=time.time();self.quota_source='antigravity'
+                self.bubble.windows=[]
+                captions={
+                    'ag_cli_login':'Antigravity · 未登录 agy，在设置中点卡片一键浏览器登录',
+                    'network':'Antigravity · 网络或代理暂不可达，稍后自动重试',
+                    'timeout':'Antigravity · 额度查询超时，稍后自动重试',
+                    'ag_cli_error':'Antigravity · agy CLI 响应异常，可点击刷新重试',
+                }
+                self.bubble.quota_caption=captions.get(health_code,'Antigravity 桌面端 · 状态与本机 Token 已联动')
+                self.bubble.redraw();self.position_bubble()
             if hasattr(self,'update_connection_health'):
-                self.update_connection_health({'quota':dict(state='degraded',code='ag_desktop_only')})
+                self.update_connection_health({'quota':dict(state='degraded',code=health_code)})
         self.quota_runs.complete(run)
         self.refresh_flow.result('quota',run,True)
 

@@ -36,6 +36,18 @@ _RESET_AFTER_RE = re.compile(
     r'quota\s+will\s+reset\s+after\s+(?:(\d+)\s*d)?\s*(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?\s*(?:(\d+)\s*s)?',
     re.I,
 )
+_ANSI_RE = re.compile(r'\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\)')
+_POSIX_BIN_MAGICS = (
+    b'\x7fELF',
+    b'\xcf\xfa\xed\xfe',
+    b'\xfe\xed\xfa\xcf',
+    b'\xce\xfa\xed\xfe',
+    b'\xfe\xed\xfa\xce',
+    b'\xca\xfe\xba\xbe',
+    b'\xbe\xba\xfe\xca',
+    b'\xca\xfe\xba\xbf',
+    b'\xbf\xba\xfe\xca',
+)
 
 
 def antigravity_home(home: str | Path | None = None) -> Path:
@@ -63,56 +75,321 @@ def statusline_snapshot_path() -> Path:
     return data_dir() / 'antigravity-statusline.json'
 
 
-def find_agy_cli() -> Path | None:
-    """Locate official Antigravity CLI (`agy`) even from GUI app bundles without shell PATH."""
+def agy_oauth_token_path() -> Path:
+    return (Path.home() / '.gemini' / 'antigravity-cli' / 'antigravity-oauth-token').resolve()
+
+
+def _is_runnable_cli_file(path: Path) -> bool:
+    """Fast structural check so broken wrappers (e.g. Windows .bat copied into macOS ~/.local/bin) are skipped."""
+    try:
+        if not path.is_file():
+            return False
+        if sys.platform != 'win32' and not os.access(path, os.X_OK):
+            return False
+        st = path.stat()
+        if st.st_size <= 0:
+            return False
+        with path.open('rb') as f:
+            head = f.read(16)
+    except OSError:
+        return False
+    if not head:
+        return False
+    if sys.platform == 'win32':
+        ext = path.suffix.lower()
+        if ext == '.exe':
+            return head.startswith(b'MZ')
+        if ext in ('.cmd', '.bat', '.ps1'):
+            return True
+        return head.startswith(b'MZ') or head.startswith(b'#!')
+    if head.startswith(b'#!'):
+        return True
+    return any(head.startswith(magic) for magic in _POSIX_BIN_MAGICS)
+
+
+def context_meter_state_dir() -> Path:
+    """Locate AntigravityContextMeter (`antigravity-context-viewer`) state directory across macOS/Windows/Linux."""
+    explicit = os.environ.get('AG_METER_STATE_DIR')
+    if explicit:
+        return Path(os.path.expandvars(explicit)).expanduser().resolve()
+    home = Path.home()
+    if sys.platform == 'win32':
+        base = Path(os.environ.get('LOCALAPPDATA', str(home / 'AppData' / 'Local')))
+    elif sys.platform == 'darwin':
+        base = home / 'Library' / 'Application Support'
+    else:
+        base = Path(os.environ.get('XDG_STATE_HOME', str(home / '.local' / 'state')))
+    return (base / 'AntigravityContextMeter').resolve()
+
+
+def _normalize_proxy_url(raw: object) -> str:
+    text = str(raw or '').strip()
+    if not text:
+        return ''
+    if '://' not in text:
+        text = 'http://' + text
+    return text
+
+
+def read_context_meter_proxy() -> dict[str, str]:
+    """Read AntigravityContextMeter no-TUN proxy config (fail-closed when modules.json disables proxy)."""
+    state_dir = context_meter_state_dir()
+    candidates = [
+        state_dir / 'modules.json',
+        state_dir / 'proxy.json',
+        state_dir.parent / 'AntigravityProxyNoTun' / 'config.json',
+    ]
+    for cfg_path in candidates:
+        if not cfg_path.is_file():
+            continue
+        is_unified = cfg_path.name == 'modules.json'
+        try:
+            raw = cfg_path.read_text(encoding='utf-8').strip()
+            if not raw:
+                if is_unified:
+                    return {}
+                continue
+            cfg = json.loads(raw)
+        except (OSError, ValueError):
+            if is_unified:
+                return {}
+            continue
+        if not isinstance(cfg, dict):
+            if is_unified:
+                return {}
+            continue
+        if is_unified:
+            mods = cfg.get('modules')
+            proxy_node = mods.get('proxy') if isinstance(mods, dict) else None
+            if not isinstance(proxy_node, dict) or proxy_node.get('enabled') is not True:
+                return {}
+        else:
+            proxy_node = cfg
+            if proxy_node.get('enabled') is False:
+                return {}
+        http_proxy = _normalize_proxy_url(proxy_node.get('httpProxy') or proxy_node.get('proxyUrl'))
+        if not http_proxy:
+            if is_unified:
+                return {}
+            continue
+        all_proxy = _normalize_proxy_url(proxy_node.get('allProxy') or http_proxy) or http_proxy
+        raw_no = proxy_node.get('noProxy')
+        if raw_no is None:
+            raw_no = proxy_node.get('bypassList')
+        out = {
+            'HTTP_PROXY': http_proxy,
+            'http_proxy': http_proxy,
+            'HTTPS_PROXY': http_proxy,
+            'https_proxy': http_proxy,
+            'ALL_PROXY': all_proxy,
+            'all_proxy': all_proxy,
+        }
+        if raw_no is not None and str(raw_no).strip():
+            no_str = str(raw_no).strip()
+            out['NO_PROXY'] = no_str
+            out['no_proxy'] = no_str
+        return out
+    return {}
+
+
+_CM_SET_PROXY_RE = re.compile(
+    r'^\s*set\s+["\']?(HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY)=([^"\r\n]+)["\']?\s*$',
+    re.I,
+)
+_CM_RUN_TARGET_RE = re.compile(r'--run\s+(?:"([^"]+)"|(\S+))', re.I)
+
+
+def _unwrap_context_meter_wrapper(path: Path) -> tuple[bool, list[Path], dict[str, str]]:
+    """Detect an AntigravityContextMeter CLI wrapper (`meter-cli-companion.js`) and extract its real binary & proxy."""
+    try:
+        if not path.is_file() or path.stat().st_size > 65536:
+            return False, [], {}
+        raw = path.read_bytes()[:8192]
+    except OSError:
+        return False, [], {}
+    if b'\x00' in raw:
+        return False, [], {}
+    text = raw.decode('utf-8', 'ignore')
+    if 'meter-cli-companion.js' not in text and 'AntigravityContextMeter' not in text:
+        return False, [], {}
+
+    targets: list[Path] = []
+    proxy_env: dict[str, str] = {}
+    self_resolved = str(path.resolve()).lower() if sys.platform == 'win32' else str(path.resolve())
+    for line in text.splitlines():
+        pm = _CM_SET_PROXY_RE.match(line)
+        if pm:
+            k = pm.group(1).upper()
+            v = pm.group(2).strip().strip('"').strip("'")
+            if v:
+                proxy_env[k] = v
+                proxy_env[k.lower()] = v
+        rm = _CM_RUN_TARGET_RE.search(line)
+        if rm:
+            raw_target = (rm.group(1) or rm.group(2) or '').strip().strip('"')
+            if raw_target:
+                tp = Path(os.path.expandvars(raw_target)).expanduser()
+                try:
+                    tkey = str(tp.resolve()).lower() if sys.platform == 'win32' else str(tp.resolve())
+                except OSError:
+                    tkey = ''
+                if tkey and tkey != self_resolved:
+                    targets.append(tp)
+    bak = Path(str(path) + '.bak')
+    if bak.is_file():
+        targets.append(bak)
+    return True, targets, proxy_env
+
+
+def _wrapper_proxy_env() -> dict[str, str]:
+    """Read any proxy variables embedded in an AntigravityContextMeter CLI wrapper script."""
+    home = Path.home()
+    probes: list[Path] = []
     explicit = os.environ.get('BAILONG_AGY')
     if explicit:
-        p = Path(os.path.expandvars(explicit)).expanduser()
-        if p.is_file() and (sys.platform == 'win32' or os.access(p, os.X_OK)):
-            return p.resolve()
+        probes.append(Path(os.path.expandvars(explicit)).expanduser())
     if sys.platform == 'win32':
-        local = Path(os.environ.get('LOCALAPPDATA', str(Path.home() / 'AppData' / 'Local')))
+        local = Path(os.environ.get('LOCALAPPDATA', str(home / 'AppData' / 'Local')))
+        probes.extend([
+            local / 'agy' / 'bin' / 'agy.cmd',
+            home / '.gemini' / 'bin' / 'agy.cmd',
+            home / '.gemini' / 'antigravity-cli' / 'bin' / 'agy.cmd',
+        ])
+    else:
+        probes.extend([
+            home / '.local' / 'bin' / 'agy',
+            home / '.gemini' / 'bin' / 'agy',
+        ])
+    for p in probes:
+        is_wrap, _, penv = _unwrap_context_meter_wrapper(p)
+        if is_wrap and penv:
+            return penv
+    return {}
+
+
+def iter_agy_clis() -> list[Path]:
+    """Return all deduplicated, structurally runnable official Antigravity CLI (`agy`) binaries in priority order.
+
+    Unwraps AntigravityContextMeter (`meter-cli-companion.js`) proxy wrappers so silent background quota queries
+    invoke the underlying `agy` binary directly without triggering companion title/session hooks.
+    """
+    raw_candidates: list[Path] = []
+    explicit = os.environ.get('BAILONG_AGY')
+    if explicit:
+        raw_candidates.append(Path(os.path.expandvars(explicit)).expanduser())
+    home = Path.home()
+    if sys.platform == 'win32':
+        local = Path(os.environ.get('LOCALAPPDATA', str(home / 'AppData' / 'Local')))
         pf = Path(os.environ.get('ProgramFiles', r'C:\Program Files'))
-        candidates = [
+        raw_candidates.append(home / '.gemini' / 'bin' / 'agy.exe')
+        raw_candidates.append(home / '.gemini' / 'antigravity-cli' / 'bin' / 'agy.exe')
+        which = shutil.which('agy.exe') or shutil.which('agy.cmd') or shutil.which('agy')
+        if which:
+            raw_candidates.append(Path(which))
+        raw_candidates.extend([
             local / 'agy' / 'bin' / 'agy.exe',
             local / 'agy' / 'bin' / 'agy.cmd',
-            Path.home() / '.local' / 'bin' / 'agy.exe',
+            home / '.local' / 'bin' / 'agy.exe',
             local / 'Programs' / 'Antigravity' / 'bin' / 'agy.exe',
             pf / 'Antigravity' / 'agy.exe',
-        ]
-        which = shutil.which('agy.exe') or shutil.which('agy.cmd') or shutil.which('agy')
+        ])
     else:
-        candidates = [
-            Path.home() / '.local' / 'bin' / 'agy',
+        raw_candidates.append(home / '.gemini' / 'bin' / 'agy')
+        raw_candidates.append(home / '.gemini' / 'antigravity-cli' / 'bin' / 'agy')
+        which = shutil.which('agy')
+        if which:
+            raw_candidates.append(Path(which))
+        raw_candidates.extend([
+            home / '.local' / 'bin' / 'agy',
             Path('/opt/homebrew/bin/agy'),
             Path('/usr/local/bin/agy'),
-        ]
-        which = shutil.which('agy')
-    if which:
-        candidates.insert(0, Path(which))
-    for path in candidates:
+        ])
+
+    direct: list[Path] = []
+    deferred_wrappers: list[Path] = []
+    seen: set[str] = set()
+
+    def _add(target: Path, bucket: list[Path]) -> None:
         try:
-            if path.is_file() and (sys.platform == 'win32' or os.access(path, os.X_OK)):
-                return path.resolve()
+            if not _is_runnable_cli_file(target):
+                return
+            resolved = target.resolve()
+            key = str(resolved).lower() if sys.platform == 'win32' else str(resolved)
+            if key in seen:
+                return
+            seen.add(key)
+            bucket.append(resolved)
         except OSError:
-            continue
-    return None
+            return
+
+    for path in raw_candidates:
+        is_wrap, unwrapped, _ = _unwrap_context_meter_wrapper(path)
+        if is_wrap:
+            for u in unwrapped:
+                _add(u, direct)
+            if sys.platform == 'win32':
+                _add(path, deferred_wrappers)
+        else:
+            _add(path, direct)
+
+    return direct if direct else deferred_wrappers
+
+
+def find_agy_cli() -> Path | None:
+    """Locate official Antigravity CLI (`agy`) even from GUI app bundles without shell PATH."""
+    clis = iter_agy_clis()
+    return clis[0] if clis else None
+
+
+def _candidate_agy_clis() -> list[Path]:
+    """Return primary CLI from find_agy_cli() (preserving test mocks) followed by any other runnable candidates."""
+    primary = find_agy_cli()
+    if primary is None:
+        return []
+    out = [primary]
+    seen = {str(primary).lower() if sys.platform == 'win32' else str(primary)}
+    for extra in iter_agy_clis():
+        key = str(extra).lower() if sys.platform == 'win32' else str(extra)
+        if key not in seen:
+            seen.add(key)
+            out.append(extra)
+    return out
 
 
 def _system_proxy_env() -> dict[str, str]:
-    """Build subprocess env inheriting OS system proxies when launched outside a shell."""
+    """Build subprocess env inheriting OS system proxies & AntigravityContextMeter no-TUN proxy config."""
     env = dict(os.environ)
     if sys.platform == 'win32':
         local = os.environ.get('LOCALAPPDATA', str(Path.home() / 'AppData' / 'Local'))
-        extra_bins = [str(Path(local) / 'agy' / 'bin'), str(Path.home() / '.local' / 'bin')]
+        extra_bins = [
+            str(Path.home() / '.gemini' / 'bin'),
+            str(Path(local) / 'agy' / 'bin'),
+            str(Path.home() / '.local' / 'bin'),
+        ]
     else:
-        extra_bins = [str(Path.home() / '.local' / 'bin'), '/opt/homebrew/bin', '/usr/local/bin']
+        extra_bins = [
+            str(Path.home() / '.gemini' / 'bin'),
+            str(Path.home() / '.local' / 'bin'),
+            '/opt/homebrew/bin',
+            '/usr/local/bin',
+        ]
     cur_path = env.get('PATH', '' if sys.platform == 'win32' else '/usr/bin:/bin')
     parts = [p for p in cur_path.split(os.pathsep) if p]
     for b in extra_bins:
         if b not in parts:
             parts.insert(0, b)
     env['PATH'] = os.pathsep.join(parts)
+
+    # 1. AntigravityContextMeter explicit no-TUN proxy takes priority when enabled
+    cm_proxy = read_context_meter_proxy()
+    if cm_proxy:
+        for k, v in cm_proxy.items():
+            env[k] = v
+    else:
+        for k, v in _wrapper_proxy_env().items():
+            env.setdefault(k, v)
+
+    # 2. Fall back to OS system proxies
     try:
         proxies = urllib.request.getproxies()
     except Exception:
@@ -417,9 +694,662 @@ def _run_agy_windows_conpty(
                     pass
 
 
-def fetch_agy_statusline_quota(timeout: float = 18.0, cancel: threading.Event | None = None) -> dict | None:
-    """Silently query live quota via official `agy --settings` ephemeral statusLine (zero prompts, zero tokens)."""
-    cli = find_agy_cli()
+def _parse_agy_usage_json(raw: str) -> dict | None:
+    """Parse official `agy usage --json` stdout into the privacy-safe statusLine quota snapshot schema."""
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    cleaned = _ANSI_RE.sub('', raw).strip()
+    start = cleaned.find('{')
+    end = cleaned.rfind('}')
+    if start < 0 or end <= start:
+        return None
+    try:
+        data = json.loads(cleaned[start:end + 1])
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    cmd = data.get('command') if isinstance(data.get('command'), dict) else {}
+    cmd_data = cmd.get('data') if isinstance(cmd.get('data'), dict) else {}
+    groups = cmd_data.get('groups') if isinstance(cmd_data.get('groups'), list) else data.get('groups')
+    if not isinstance(groups, list):
+        return None
+
+    quota: dict[str, dict] = {}
+    for group in groups:
+        if not isinstance(group, dict):
+            continue
+        gname = str(group.get('name') or '').lower()
+        default_prefix = '3p' if any(tok in gname for tok in ('claude', 'gpt', '3p', 'third')) else 'gemini'
+        buckets = group.get('buckets')
+        if not isinstance(buckets, list):
+            continue
+        for bucket in buckets:
+            if not isinstance(bucket, dict):
+                continue
+            bid = str(bucket.get('id') or '').strip().lower()
+            if not bid:
+                win = str(bucket.get('window') or '').strip().lower()
+                if win in ('5h', 'weekly'):
+                    bid = f'{default_prefix}-{win}'
+            if not bid:
+                continue
+            frac = bucket.get('remaining_fraction')
+            if not isinstance(frac, (int, float)) or isinstance(frac, bool) or not math.isfinite(frac):
+                continue
+            entry: dict = {'remaining_fraction': frac}
+            if bucket.get('reset_time') is not None:
+                entry['reset_time'] = bucket.get('reset_time')
+            if bucket.get('reset_in_seconds') is not None:
+                entry['reset_in_seconds'] = bucket.get('reset_in_seconds')
+            quota[bid] = entry
+    if not quota:
+        return None
+    return {
+        'fetched_at': time.time(),
+        'plan_tier': data.get('plan_tier') or cmd_data.get('plan_tier'),
+        'version': data.get('version'),
+        'quota': quota,
+    }
+
+
+def _classify_agy_usage_error(returncode: int, stdout_text: str, stderr_text: str) -> str:
+    """Classify non-success `agy usage --json` exit into honest connection health codes."""
+    combined = _ANSI_RE.sub('', f'{stderr_text or ""}\n{stdout_text or ""}').lower()
+    if any(tok in combined for tok in (
+        'please sign in',
+        'not signed in',
+        'unauthenticated',
+        'sign in',
+        'login required',
+        'unauthorized',
+        'token expired',
+        'invalid_grant',
+    )):
+        return 'ag_cli_login'
+    if any(tok in combined for tok in (
+        'unknown command',
+        'unknown flag',
+        'flags provided but not defined',
+        'usage of agy',
+    )):
+        return 'unsupported'
+    if any(tok in combined for tok in ('timeout', 'timed out', 'deadline exceeded')):
+        return 'timeout'
+    if any(tok in combined for tok in (
+        'dial tcp',
+        'no such host',
+        'connection refused',
+        'connection reset',
+        'network',
+        'proxy',
+        'tls',
+        'certificate',
+        'unreachable',
+        '502',
+        '503',
+        '504',
+        'eof',
+    )):
+        return 'network'
+    return 'ag_cli_error'
+
+
+def fetch_agy_usage_quota(
+    cli: Path | None = None,
+    timeout: float = 25.0,
+    cancel: threading.Event | None = None,
+) -> tuple[dict | None, str]:
+    """Silently query live quota via official headless `agy usage --json` (zero PTY, zero prompts, zero tokens)."""
+    target = cli or find_agy_cli()
+    if target is None:
+        return None, 'ag_desktop_only'
+    from desktop_core import atomic_json
+
+    with _AGY_FETCH_LOCK:
+        if cancel is not None and cancel.is_set():
+            return None, 'cancelled'
+        kwargs: dict = {
+            'env': _system_proxy_env(),
+            'stdin': subprocess.DEVNULL,
+            'stdout': subprocess.PIPE,
+            'stderr': subprocess.PIPE,
+        }
+        if sys.platform == 'win32':
+            kwargs['creationflags'] = getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000)
+        try:
+            proc = subprocess.Popen([str(target), 'usage', '--json'], **kwargs)
+        except OSError:
+            return None, 'ag_cli_error'
+
+        out_chunks: list[bytes] = []
+        err_chunks: list[bytes] = []
+
+        def _reader(stream, bucket):
+            try:
+                while True:
+                    chunk = stream.read(4096)
+                    if not chunk:
+                        break
+                    bucket.append(chunk)
+            except OSError:
+                pass
+
+        t_out = threading.Thread(target=_reader, args=(proc.stdout, out_chunks), name='BailongAgyUsageOut', daemon=True)
+        t_err = threading.Thread(target=_reader, args=(proc.stderr, err_chunks), name='BailongAgyUsageErr', daemon=True)
+        t_out.start()
+        t_err.start()
+
+        deadline = time.monotonic() + max(5.0, float(timeout))
+        cancelled = False
+        timed_out = False
+        while proc.poll() is None:
+            if cancel is not None and cancel.is_set():
+                cancelled = True
+                break
+            if time.monotonic() >= deadline:
+                timed_out = True
+                break
+            time.sleep(0.1)
+
+        if cancelled or timed_out:
+            try:
+                proc.terminate()
+                proc.wait(timeout=1.5)
+            except Exception:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=1.0)
+                except Exception:
+                    pass
+        t_out.join(timeout=1.0)
+        t_err.join(timeout=1.0)
+        for stream in (proc.stdout, proc.stderr):
+            try:
+                if stream is not None:
+                    stream.close()
+            except OSError:
+                pass
+
+        if cancelled:
+            return None, 'cancelled'
+        if timed_out:
+            return None, 'timeout'
+
+        stdout_text = b''.join(out_chunks).decode('utf-8', 'replace')
+        stderr_text = b''.join(err_chunks).decode('utf-8', 'replace')
+        if proc.returncode == 0:
+            sanitized = _parse_agy_usage_json(stdout_text)
+            if sanitized:
+                try:
+                    atomic_json(statusline_snapshot_path(), sanitized)
+                except OSError:
+                    pass
+                return sanitized, 'ok'
+        return None, _classify_agy_usage_error(proc.returncode or 1, stdout_text, stderr_text)
+
+
+def _extract_oauth_url(text: str) -> str | None:
+    """Reconstruct the Google OAuth URL from line-wrapped `agy` TUI output."""
+    clean = _ANSI_RE.sub('', text or '').replace('\r\n', '\n').replace('\r', '\n')
+    lines = clean.split('\n')
+    start_idx = -1
+    prefix = ''
+    for idx, line in enumerate(lines):
+        pos = line.find('https://accounts.google.com/')
+        if pos < 0:
+            pos = line.find('https://antigravity.google/oauth')
+        if pos >= 0:
+            start_idx = idx
+            prefix = line[pos:].strip()
+            break
+    if start_idx < 0:
+        return None
+    parts = [prefix]
+    for line in lines[start_idx + 1:]:
+        stripped = line.strip()
+        if not stripped:
+            break
+        if any(ch.isspace() for ch in stripped):
+            break
+        if stripped.startswith(('─', '━', '→', '(')):
+            break
+        if not re.match(r"^[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+$", stripped):
+            break
+        parts.append(stripped)
+    url = ''.join(parts).rstrip('.,;)')
+    if url.startswith('https://') and ('oauth' in url.lower() or 'client_id=' in url.lower()):
+        return url
+    return None
+
+
+class AgyLoginSession:
+    """Headless background controller for `agy` Google OAuth login (zero visible cmd/Terminal window)."""
+
+    def __init__(
+        self,
+        cli: Path | None = None,
+        token_path: Path | None = None,
+        timeout: float = 300.0,
+    ) -> None:
+        self.cli = cli or find_agy_cli()
+        self.token_path = token_path or agy_oauth_token_path()
+        self.timeout = max(30.0, float(timeout))
+        self._stop = threading.Event()
+        self._io_lock = threading.Lock()
+        self._write_fn = None
+        self._thread: threading.Thread | None = None
+        self.oauth_url: str | None = None
+
+    def start(self, on_url=None, on_status=None, on_done=None) -> bool:
+        if self.cli is None or not _is_runnable_cli_file(self.cli):
+            if on_done:
+                on_done(False, '未检测到可用的官方 agy CLI，请先安装。', None)
+            return False
+        self._stop.clear()
+        self._thread = threading.Thread(
+            target=self._run,
+            args=(on_url, on_status, on_done),
+            name='BailongAgyBrowserLogin',
+            daemon=True,
+        )
+        self._thread.start()
+        return True
+
+    def submit_code(self, code: str) -> bool:
+        text = (code or '').strip()
+        if not text:
+            return False
+        with self._io_lock:
+            fn = self._write_fn
+            if fn is None:
+                return False
+            try:
+                fn((text + '\r').encode('utf-8'))
+                return True
+            except OSError:
+                return False
+
+    def stop(self) -> None:
+        self._stop.set()
+        with self._io_lock:
+            fn = self._write_fn
+            if fn is not None:
+                try:
+                    fn(b'\x03\x04')
+                except OSError:
+                    pass
+        if self._thread is not None and self._thread.is_alive() and threading.current_thread() is not self._thread:
+            self._thread.join(timeout=3.0)
+
+    def _token_mtime(self) -> float | None:
+        try:
+            if self.token_path.is_file():
+                return self.token_path.stat().st_mtime
+        except OSError:
+            pass
+        return None
+
+    def _run(self, on_url, on_status, on_done) -> None:
+        baseline_mtime = self._token_mtime()
+        if on_status:
+            on_status('正在启动 Google 浏览器登录引导…')
+        if sys.platform == 'win32':
+            auth_ok, err_msg = self._run_win_conpty(baseline_mtime, on_url, on_status)
+        else:
+            auth_ok, err_msg = self._run_posix_pty(baseline_mtime, on_url, on_status)
+
+        if self._stop.is_set() and not auth_ok:
+            if on_done:
+                on_done(False, '已取消登录。', None)
+            return
+        if not auth_ok:
+            if on_done:
+                on_done(False, err_msg or '登录未完成，请重试。', None)
+            return
+        if on_status:
+            on_status('授权已完成，正在同步账户剩余额度…')
+        snap, code = fetch_agy_usage_quota(cli=self.cli, timeout=20.0, cancel=self._stop)
+        if snap:
+            if on_done:
+                on_done(True, 'Google 账号登录成功，已同步最新剩余额度！', snap)
+        elif code == 'ag_cli_login':
+            if on_done:
+                on_done(False, '授权似乎尚未生效，请重新点击浏览器登录完成授权。', None)
+        else:
+            if on_done:
+                on_done(True, 'Google 账号登录成功！请稍候点击“刷新剩余额度”查看最新百分比。', None)
+
+    def _check_chunk(self, raw_chunk: bytes, state: dict, write_fn, baseline_mtime, on_url, on_status) -> bool:
+        text = raw_chunk.decode('utf-8', 'replace')
+        clean_part = _ANSI_RE.sub('', text)
+        state['buf'] = (state['buf'] + clean_part)[-32768:]
+        low = state['buf'].lower()
+
+        if not state['sent_enter'] and ('google oauth' in low or 'select login method' in low):
+            state['saw_login'] = True
+            state['sent_enter'] = True
+            time.sleep(0.2)
+            try:
+                write_fn(b'\r')
+                if on_status:
+                    on_status('已选择 Google 账号授权，正在打开浏览器…')
+            except OSError:
+                pass
+
+        if not state['url_sent']:
+            url = _extract_oauth_url(state['buf'])
+            if url:
+                state['saw_login'] = True
+                state['url_sent'] = True
+                self.oauth_url = url
+                if on_url:
+                    on_url(url)
+                if on_status:
+                    on_status('已在浏览器打开 Google 登录页；请在浏览器点击同意授权。若网页显示授权码，可粘贴到下方提交。')
+
+        cur_mtime = self._token_mtime()
+        if cur_mtime is not None and (baseline_mtime is None or cur_mtime > baseline_mtime + 1e-6):
+            return True
+        if any(tok in low for tok in ('signed in successfully', 'successfully signed in', 'authentication successful')):
+            return True
+        return False
+
+    def _run_posix_pty(self, baseline_mtime, on_url, on_status) -> tuple[bool, str]:
+        import fcntl
+        import pty
+        import struct
+        import termios
+
+        master, slave = pty.openpty()
+        proc = None
+        state = {'buf': '', 'sent_enter': False, 'url_sent': False, 'saw_login': False}
+        auth_ok = False
+        err_msg = ''
+        try:
+            try:
+                fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 50, 160, 0, 0))
+            except OSError:
+                pass
+            env = _system_proxy_env()
+            env.setdefault('TERM', 'xterm-256color')
+            with tempfile.TemporaryDirectory(prefix='bailong-agy-login-') as tmp:
+                proc = subprocess.Popen(
+                    [str(self.cli)],
+                    cwd=tmp,
+                    env=env,
+                    stdin=slave,
+                    stdout=slave,
+                    stderr=slave,
+                    close_fds=True,
+                )
+                os.close(slave)
+                slave = -1
+
+                def _write(data: bytes) -> None:
+                    os.write(master, data)
+
+                with self._io_lock:
+                    self._write_fn = _write
+
+                started = time.monotonic()
+                deadline = started + self.timeout
+                while time.monotonic() < deadline and not self._stop.is_set():
+                    rlist, _, _ = select.select([master], [], [], 0.25)
+                    if rlist:
+                        try:
+                            chunk = os.read(master, 4096)
+                            if not chunk:
+                                break
+                            if self._check_chunk(chunk, state, _write, baseline_mtime, on_url, on_status):
+                                auth_ok = True
+                                break
+                        except OSError:
+                            break
+                    cur_mtime = self._token_mtime()
+                    if cur_mtime is not None and (baseline_mtime is None or cur_mtime > baseline_mtime + 1e-6):
+                        auth_ok = True
+                        break
+                    if not state['saw_login'] and time.monotonic() - started > 4.0 and baseline_mtime is not None:
+                        auth_ok = True
+                        break
+                    if proc.poll() is not None:
+                        cur_mtime = self._token_mtime()
+                        if cur_mtime is not None and (baseline_mtime is None or cur_mtime > baseline_mtime + 1e-6):
+                            auth_ok = True
+                        elif proc.returncode == 0 and state['saw_login']:
+                            auth_ok = True
+                        else:
+                            err_msg = '官方 agy 登录进程已提前退出，请重试。'
+                        break
+                if not auth_ok and not err_msg and not self._stop.is_set():
+                    err_msg = '等待浏览器登录超时，请重新点击登录。'
+        except OSError as exc:
+            err_msg = f'无法启动 agy 登录引导：{exc}'
+        finally:
+            with self._io_lock:
+                self._write_fn = None
+            if slave >= 0:
+                try:
+                    os.close(slave)
+                except OSError:
+                    pass
+            if proc is not None and proc.poll() is None:
+                try:
+                    os.write(master, b'\x03\x04')
+                    proc.wait(timeout=1.5)
+                except Exception:
+                    try:
+                        proc.terminate()
+                        proc.wait(timeout=1.5)
+                    except Exception:
+                        try:
+                            proc.kill()
+                        except OSError:
+                            pass
+            try:
+                os.close(master)
+            except OSError:
+                pass
+        return auth_ok, err_msg
+
+    def _run_win_conpty(self, baseline_mtime, on_url, on_status) -> tuple[bool, str]:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        if not hasattr(kernel32, 'CreatePseudoConsole'):
+            return False, '当前 Windows 版本不支持无窗口 ConPTY，请点击下方“打开终端手动登录”。'
+
+        PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE = 0x00020016
+        EXTENDED_STARTUPINFO_PRESENT = 0x00080000
+        CREATE_NO_WINDOW = 0x08000000
+        CREATE_UNICODE_ENVIRONMENT = 0x00000400
+
+        class _COORD(ctypes.Structure):
+            _fields_ = [('X', ctypes.c_short), ('Y', ctypes.c_short)]
+
+        class _STARTUPINFOW(ctypes.Structure):
+            _fields_ = [
+                ('cb', wintypes.DWORD), ('lpReserved', wintypes.LPWSTR),
+                ('lpDesktop', wintypes.LPWSTR), ('lpTitle', wintypes.LPWSTR),
+                ('dwX', wintypes.DWORD), ('dwY', wintypes.DWORD),
+                ('dwXSize', wintypes.DWORD), ('dwYSize', wintypes.DWORD),
+                ('dwXCountChars', wintypes.DWORD), ('dwYCountChars', wintypes.DWORD),
+                ('dwFillAttribute', wintypes.DWORD), ('dwFlags', wintypes.DWORD),
+                ('wShowWindow', wintypes.WORD), ('cbReserved2', wintypes.WORD),
+                ('lpReserved2', ctypes.c_void_p), ('hStdInput', wintypes.HANDLE),
+                ('hStdOutput', wintypes.HANDLE), ('hStdError', wintypes.HANDLE),
+            ]
+
+        class _STARTUPINFOEXW(ctypes.Structure):
+            _fields_ = [('StartupInfo', _STARTUPINFOW), ('lpAttributeList', ctypes.c_void_p)]
+
+        class _PROCESS_INFORMATION(ctypes.Structure):
+            _fields_ = [
+                ('hProcess', wintypes.HANDLE), ('hThread', wintypes.HANDLE),
+                ('dwProcessId', wintypes.DWORD), ('dwThreadId', wintypes.DWORD),
+            ]
+
+        kernel32.CreatePipe.argtypes = [ctypes.POINTER(wintypes.HANDLE), ctypes.POINTER(wintypes.HANDLE), ctypes.c_void_p, wintypes.DWORD]
+        kernel32.CreatePipe.restype = wintypes.BOOL
+        kernel32.CreatePseudoConsole.argtypes = [_COORD, wintypes.HANDLE, wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)]
+        kernel32.CreatePseudoConsole.restype = ctypes.c_long
+        kernel32.ClosePseudoConsole.argtypes = [ctypes.c_void_p]
+        kernel32.ClosePseudoConsole.restype = None
+        kernel32.InitializeProcThreadAttributeList.argtypes = [ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(ctypes.c_size_t)]
+        kernel32.InitializeProcThreadAttributeList.restype = wintypes.BOOL
+        kernel32.UpdateProcThreadAttribute.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_void_p]
+        kernel32.UpdateProcThreadAttribute.restype = wintypes.BOOL
+        kernel32.DeleteProcThreadAttributeList.argtypes = [ctypes.c_void_p]
+        kernel32.DeleteProcThreadAttributeList.restype = None
+        kernel32.CreateProcessW.argtypes = [
+            wintypes.LPCWSTR, wintypes.LPWSTR, ctypes.c_void_p, ctypes.c_void_p,
+            wintypes.BOOL, wintypes.DWORD, ctypes.c_void_p, wintypes.LPCWSTR,
+            ctypes.POINTER(_STARTUPINFOEXW), ctypes.POINTER(_PROCESS_INFORMATION),
+        ]
+        kernel32.CreateProcessW.restype = wintypes.BOOL
+        kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel32.WaitForSingleObject.restype = wintypes.DWORD
+        kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        kernel32.TerminateProcess.restype = wintypes.BOOL
+        kernel32.ReadFile.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+        kernel32.ReadFile.restype = wintypes.BOOL
+        kernel32.WriteFile.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+        kernel32.WriteFile.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        in_r, in_w = wintypes.HANDLE(), wintypes.HANDLE()
+        out_r, out_w = wintypes.HANDLE(), wintypes.HANDLE()
+        if not kernel32.CreatePipe(ctypes.byref(in_r), ctypes.byref(in_w), None, 0):
+            return False, '无法创建后台登录管道。'
+        if not kernel32.CreatePipe(ctypes.byref(out_r), ctypes.byref(out_w), None, 0):
+            kernel32.CloseHandle(in_r)
+            kernel32.CloseHandle(in_w)
+            return False, '无法创建后台登录输出管道。'
+
+        hpc = ctypes.c_void_p()
+        attr_buf = None
+        pi = _PROCESS_INFORMATION()
+        state = {'buf': '', 'sent_enter': False, 'url_sent': False, 'saw_login': False}
+        auth_ok_evt = threading.Event()
+        err_msg = ''
+        try:
+            hr = kernel32.CreatePseudoConsole(_COORD(160, 50), in_r, out_w, 0, ctypes.byref(hpc))
+            if hr != 0 or not hpc.value:
+                return False, '无法初始化 Windows ConPTY 后台登录。'
+            kernel32.CloseHandle(in_r)
+            in_r = wintypes.HANDLE()
+            kernel32.CloseHandle(out_w)
+            out_w = wintypes.HANDLE()
+
+            size = ctypes.c_size_t(0)
+            kernel32.InitializeProcThreadAttributeList(None, 1, 0, ctypes.byref(size))
+            attr_buf = ctypes.create_string_buffer(size.value)
+            if not kernel32.InitializeProcThreadAttributeList(attr_buf, 1, 0, ctypes.byref(size)):
+                return False, '无法初始化进程属性。'
+            if not kernel32.UpdateProcThreadAttribute(
+                attr_buf, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, hpc, ctypes.sizeof(ctypes.c_void_p), None, None
+            ):
+                return False, '无法绑定后台终端属性。'
+
+            si = _STARTUPINFOEXW()
+            si.StartupInfo.cb = ctypes.sizeof(_STARTUPINFOEXW)
+            si.lpAttributeList = ctypes.cast(attr_buf, ctypes.c_void_p)
+            env = _system_proxy_env()
+            env_block = '\0'.join(f'{k}={v}' for k, v in env.items()) + '\0\0'
+            env_buf = ctypes.create_unicode_buffer(env_block)
+            cmdline = ctypes.create_unicode_buffer(subprocess.list2cmdline([str(self.cli)]))
+
+            with tempfile.TemporaryDirectory(prefix='bailong-agy-login-') as tmp:
+                ok = kernel32.CreateProcessW(
+                    None, cmdline, None, None, False,
+                    EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                    ctypes.cast(env_buf, ctypes.c_void_p), tmp, ctypes.byref(si), ctypes.byref(pi),
+                )
+                if not ok:
+                    return False, '无法后台启动 agy 登录进程。'
+
+                def _write(data: bytes) -> None:
+                    written = wintypes.DWORD(0)
+                    kernel32.WriteFile(in_w, data, len(data), ctypes.byref(written), None)
+
+                with self._io_lock:
+                    self._write_fn = _write
+
+                stop_drain = threading.Event()
+
+                def _drain() -> None:
+                    buf = ctypes.create_string_buffer(4096)
+                    read_n = wintypes.DWORD(0)
+                    while not stop_drain.is_set():
+                        if not kernel32.ReadFile(out_r, buf, 4096, ctypes.byref(read_n), None) or read_n.value == 0:
+                            break
+                        if self._check_chunk(buf.raw[:read_n.value], state, _write, baseline_mtime, on_url, on_status):
+                            auth_ok_evt.set()
+                            break
+
+                drainer = threading.Thread(target=_drain, name='BailongAgyLoginWinDrain', daemon=True)
+                drainer.start()
+
+                started = time.monotonic()
+                deadline = started + self.timeout
+                while time.monotonic() < deadline and not self._stop.is_set() and not auth_ok_evt.is_set():
+                    cur_mtime = self._token_mtime()
+                    if cur_mtime is not None and (baseline_mtime is None or cur_mtime > baseline_mtime + 1e-6):
+                        auth_ok_evt.set()
+                        break
+                    if not state['saw_login'] and time.monotonic() - started > 4.0 and baseline_mtime is not None:
+                        auth_ok_evt.set()
+                        break
+                    if kernel32.WaitForSingleObject(pi.hProcess, 200) == 0:
+                        cur_mtime = self._token_mtime()
+                        if cur_mtime is not None and (baseline_mtime is None or cur_mtime > baseline_mtime + 1e-6):
+                            auth_ok_evt.set()
+                        else:
+                            err_msg = '官方 agy 登录进程已提前退出，请重试。'
+                        break
+
+                stop_drain.set()
+                if pi.hProcess and kernel32.WaitForSingleObject(pi.hProcess, 0) != 0:
+                    _write(b'\x03\x04')
+                    if kernel32.WaitForSingleObject(pi.hProcess, 1500) != 0:
+                        kernel32.TerminateProcess(pi.hProcess, 0)
+                        kernel32.WaitForSingleObject(pi.hProcess, 1500)
+                if not auth_ok_evt.is_set() and not err_msg and not self._stop.is_set():
+                    err_msg = '等待浏览器登录超时，请重新点击登录。'
+                return auth_ok_evt.is_set(), err_msg
+        except Exception as exc:
+            return False, f'后台登录引导异常：{exc}'
+        finally:
+            with self._io_lock:
+                self._write_fn = None
+            if attr_buf is not None:
+                try:
+                    kernel32.DeleteProcThreadAttributeList(attr_buf)
+                except Exception:
+                    pass
+            if hpc.value:
+                try:
+                    kernel32.ClosePseudoConsole(hpc)
+                except Exception:
+                    pass
+            for h in (pi.hThread, pi.hProcess, in_r, in_w, out_r, out_w):
+                if h and getattr(h, 'value', h):
+                    try:
+                        kernel32.CloseHandle(h)
+                    except Exception:
+                        pass
+
+
+def fetch_agy_statusline_quota(
+    timeout: float = 18.0,
+    cancel: threading.Event | None = None,
+    cli: Path | None = None,
+) -> dict | None:
+    """Fallback: silently query live quota via official `agy --settings` ephemeral statusLine (zero prompts, zero tokens)."""
+    cli = cli or find_agy_cli()
     if cli is None:
         return None
     from desktop_core import atomic_json
@@ -500,6 +1430,8 @@ def fetch_agy_statusline_quota(timeout: float = 18.0, cancel: threading.Event | 
                                 pass
                         if proc.poll() is not None:
                             break
+                except OSError:
+                    got = None
                 finally:
                     if slave >= 0:
                         try:
@@ -891,9 +1823,165 @@ def _read_cached_statusline(max_age: float = 6 * 3600) -> tuple[dict | None, flo
     return None, 0.0
 
 
+def _cm_pool_prefix(pool_key: object) -> str | None:
+    low = str(pool_key or '').strip().lower()
+    if not low:
+        return None
+    if any(tok in low for tok in ('3p', 'claude', 'gpt', 'sonnet', 'opus')):
+        return '3p'
+    if 'gemini' in low or 'orchestrator' in low:
+        return 'gemini'
+    return None
+
+
+def _cm_window_key(raw: object) -> str | None:
+    low = str(raw or '').strip().lower()
+    if low == '5h' or '5h' in low or 'five' in low:
+        return '5h'
+    if low in ('weekly', '7d') or 'week' in low or '7d' in low:
+        return 'weekly'
+    return None
+
+
+def read_context_meter_quota(max_age: float = 12 * 3600) -> tuple[dict | None, float]:
+    """Read privacy-safe quota-only projection from AntigravityContextMeter (`accounts_v1.json` / `task_quota_history_v1.json`).
+
+    Strictly discards all emails, tokens, and credentials — extracts only remaining fractions, reset timestamps, and tier label.
+    """
+    state_dir = context_meter_state_dir()
+    now = time.time()
+
+    # 1. Primary: active account quotaSnapshot in accounts_v1.json (quota-only fields)
+    acc_file = state_dir / 'accounts_v1.json'
+    if acc_file.is_file():
+        try:
+            raw = json.loads(acc_file.read_text(encoding='utf-8'))
+            if isinstance(raw, dict):
+                active_key = str(raw.get('activeAccountEmail') or '').strip().lower()
+                accs = raw.get('accounts')
+                rec = None
+                if isinstance(accs, dict):
+                    if active_key:
+                        for k, v in accs.items():
+                            if isinstance(v, dict) and (str(k).strip().lower() == active_key or str(v.get('email') or '').strip().lower() == active_key):
+                                rec = v
+                                break
+                    if rec is None:
+                        candidates = [v for v in accs.values() if isinstance(v, dict) and isinstance(v.get('quotaSnapshot'), dict)]
+                        candidates.sort(key=lambda item: float(item.get('lastQuotaUpdatedAtMs') or (item.get('quotaSnapshot') or {}).get('fetchedAtMs') or 0), reverse=True)
+                        rec = candidates[0] if candidates else None
+                elif isinstance(accs, list):
+                    for item in accs:
+                        if isinstance(item, dict) and (item.get('isActive') or (active_key and str(item.get('email') or '').strip().lower() == active_key)):
+                            rec = item
+                            break
+                    if rec is None:
+                        candidates = [item for item in accs if isinstance(item, dict) and isinstance(item.get('quotaSnapshot'), dict)]
+                        candidates.sort(key=lambda item: float(item.get('lastQuotaUpdatedAtMs') or (item.get('quotaSnapshot') or {}).get('fetchedAtMs') or 0), reverse=True)
+                        rec = candidates[0] if candidates else None
+
+                snap = rec.get('quotaSnapshot') if isinstance(rec, dict) else None
+                if isinstance(snap, dict) and not snap.get('staleDiscarded') and not snap.get('accountIdentityMismatch') and snap.get('dataFreshness') != 'error_fallback':
+                    fetched_ms = snap.get('fetchedAtMs') or (rec.get('lastQuotaUpdatedAtMs') if isinstance(rec, dict) else None)
+                    fetched_at = (float(fetched_ms) / 1000.0) if isinstance(fetched_ms, (int, float)) and fetched_ms > 1e11 else acc_file.stat().st_mtime
+                    age = max(0.0, now - fetched_at)
+                    if age <= max_age:
+                        quota: dict[str, dict] = {}
+                        for pool in (snap.get('pools') or []):
+                            if not isinstance(pool, dict) or pool.get('noPermission'):
+                                continue
+                            prefix = _cm_pool_prefix(pool.get('poolKey') or pool.get('title'))
+                            if not prefix:
+                                continue
+                            for b in (pool.get('buckets') or []):
+                                if not isinstance(b, dict):
+                                    continue
+                                wk = _cm_window_key(b.get('windowKey') or b.get('window') or b.get('bucketId'))
+                                if not wk:
+                                    continue
+                                frac = b.get('remainingFraction')
+                                if not isinstance(frac, (int, float)) or isinstance(frac, bool) or not math.isfinite(frac):
+                                    continue
+                                entry: dict = {'remaining_fraction': max(0.0, min(1.0, float(frac)))}
+                                reset_iso = b.get('resetTimeIso') or b.get('resetTime')
+                                if isinstance(reset_iso, str) and reset_iso.strip():
+                                    entry['reset_time'] = reset_iso.strip()
+                                quota[f'{prefix}-{wk}'] = entry
+                        if quota:
+                            plan = rec.get('tierName') or (snap.get('planStatus') or {}).get('tierName') if isinstance(rec, dict) else None
+                            payload = {
+                                'fetched_at': fetched_at,
+                                'plan_tier': str(plan)[:40] if plan else None,
+                                'version': 'context-meter',
+                                'quota': quota,
+                            }
+                            return payload, age
+        except (OSError, ValueError, TypeError):
+            pass
+
+    # 2. Secondary: credential-free task_quota_history_v1.json
+    hist_file = state_dir / 'task_quota_history_v1.json'
+    if hist_file.is_file():
+        try:
+            raw = json.loads(hist_file.read_text(encoding='utf-8'))
+            if isinstance(raw, dict):
+                best_per_key: dict[str, tuple[float, dict]] = {}
+                for sess in (raw.get('sessions') or []):
+                    if not isinstance(sess, dict):
+                        continue
+                    s_recency = float(sess.get('recencyMs') or 0) / 1000.0
+                    for entry in (sess.get('entries') or []):
+                        if not isinstance(entry, dict):
+                            continue
+                        prefix = _cm_pool_prefix(entry.get('poolKey'))
+                        if not prefix:
+                            continue
+                        wins = entry.get('windows')
+                        if not isinstance(wins, dict):
+                            continue
+                        for wk_raw, w_obj in wins.items():
+                            if not isinstance(w_obj, dict):
+                                continue
+                            wk = _cm_window_key(wk_raw or w_obj.get('windowKey'))
+                            if not wk:
+                                continue
+                            frac = w_obj.get('afterFraction')
+                            if frac is None and isinstance(w_obj.get('afterPct'), (int, float)):
+                                frac = float(w_obj['afterPct']) / 100.0
+                            if not isinstance(frac, (int, float)) or isinstance(frac, bool) or not math.isfinite(frac):
+                                continue
+                            ts_ms = w_obj.get('settledAtMs') or w_obj.get('afterAtMs') or raw.get('savedAtMs') or 0
+                            ts = (float(ts_ms) / 1000.0) if isinstance(ts_ms, (int, float)) and ts_ms > 1e11 else (s_recency or hist_file.stat().st_mtime)
+                            key = f'{prefix}-{wk}'
+                            prev = best_per_key.get(key)
+                            if prev is None or ts >= prev[0]:
+                                rec_q: dict = {'remaining_fraction': max(0.0, min(1.0, float(frac)))}
+                                reset_iso = w_obj.get('afterResetTimeIso') or w_obj.get('resetTimeIso')
+                                if isinstance(reset_iso, str) and reset_iso.strip():
+                                    rec_q['reset_time'] = reset_iso.strip()
+                                best_per_key[key] = (ts, rec_q)
+                if best_per_key:
+                    freshest_ts = max(ts for ts, _ in best_per_key.values())
+                    age = max(0.0, now - freshest_ts)
+                    if age <= max_age:
+                        return {
+                            'fetched_at': freshest_ts,
+                            'plan_tier': None,
+                            'version': 'context-meter-history',
+                            'quota': {k: v for k, (_, v) in best_per_key.items()},
+                        }, age
+        except (OSError, ValueError, TypeError):
+            pass
+
+    return None, 0.0
+
+
 def read_antigravity_all_groups() -> dict[str, list[dict]]:
-    """Return both Gemini and Claude/GPT quota groups from the latest cached statusLine snapshot."""
-    payload, _ = _read_cached_statusline(max_age=24 * 3600)
+    """Return both Gemini and Claude/GPT quota groups from the freshest local statusLine or Context Meter snapshot."""
+    payload, age = _read_cached_statusline(max_age=24 * 3600)
+    cm_payload, cm_age = read_context_meter_quota(max_age=24 * 3600)
+    if cm_payload and (not payload or cm_age < age):
+        payload = cm_payload
     if not payload:
         return {}
     fetched_at = float(payload.get('fetched_at') or time.time())
@@ -912,37 +2000,82 @@ def read_antigravity_quota(
     max_cache_age: float = 60.0,
     cancel: threading.Event | None = None,
 ) -> tuple[list[dict], str, str]:
-    """Read documented Antigravity quota via official agy CLI statusLine JSON or active 429 cooldown notice.
+    """Read documented Antigravity quota via official agy CLI, AntigravityContextMeter snapshot, or 429 cooldown.
 
     Returns (windows, source_label, status_code):
-      - status_code == 'ok' when real percentage windows are read from documented statusLine JSON.
+      - status_code == 'ok' when real percentage windows are read from agy CLI or Context Meter.
       - status_code == 'ag_rate_limited' when an active 429 cooldown timestamp is observed in recent transcripts.
-      - status_code == 'ag_desktop_only' when agy CLI is not installed and no statusLine snapshot exists.
+      - status_code == 'ag_desktop_only' when agy CLI is not installed and no quota snapshot exists.
     """
+    from desktop_core import atomic_json
+
     now = time.time()
     cached, age = _read_cached_statusline(max_age=6 * 3600)
+    cm_snap, cm_age = read_context_meter_quota(max_age=12 * 3600)
 
-    # Fast path: use fresh cache without spawning agy subprocess
+    # Fast path: use fresh local cache or fresh AntigravityContextMeter snapshot without spawning subprocess
+    if cm_snap and (not live or cm_age <= max_cache_age) and (not cached or cm_age < age):
+        windows = _parse_statusline_windows(cm_snap, bucket=bucket)
+        if windows:
+            return windows, 'Context Meter', 'ok'
     if cached and (not live or age <= max_cache_age):
         windows = _parse_statusline_windows(cached, bucket=bucket)
         if windows:
             return windows, 'agy CLI', 'ok'
 
-    # Live path: silently run official `agy --settings` ephemeral statusLine (zero prompts, zero tokens)
-    if live and find_agy_cli() is not None:
-        fresh = fetch_agy_statusline_quota(cancel=cancel)
-        if fresh:
-            windows = _parse_statusline_windows(fresh, bucket=bucket)
+    # Live path: prefer official headless `agy usage --json`, falling back to statusLine only for older CLI builds
+    clis = _candidate_agy_clis()
+    last_err = ''
+    if live and clis:
+        for cli in clis:
+            if cancel is not None and cancel.is_set():
+                break
+            fresh, err = fetch_agy_usage_quota(cli=cli, cancel=cancel)
+            if fresh:
+                windows = _parse_statusline_windows(fresh, bucket=bucket)
+                if windows:
+                    return windows, 'agy CLI', 'ok'
+            if err == 'cancelled':
+                break
+            if err == 'unsupported':
+                fresh_sl = fetch_agy_statusline_quota(cancel=cancel, cli=cli)
+                if fresh_sl:
+                    windows = _parse_statusline_windows(fresh_sl, bucket=bucket)
+                    if windows:
+                        return windows, 'agy CLI', 'ok'
+                last_err = 'ag_cli_login'
+                continue
+            if err in ('network', 'timeout'):
+                last_err = err
+                break
+            last_err = err or 'ag_cli_error'
+            if err == 'ag_cli_login':
+                continue
+        if cm_snap:
+            windows = _parse_statusline_windows(cm_snap, bucket=bucket)
             if windows:
-                return windows, 'agy CLI', 'ok'
-        if cached:
+                try:
+                    atomic_json(statusline_snapshot_path(), cm_snap)
+                except OSError:
+                    pass
+                return windows, 'Context Meter', 'ok'
+        if cached and last_err != 'ag_cli_login':
             windows = _parse_statusline_windows(cached, bucket=bucket)
             if windows:
                 return windows, 'agy CLI 缓存', 'ok'
-    elif cached:
-        windows = _parse_statusline_windows(cached, bucket=bucket)
-        if windows:
-            return windows, 'statusLine', 'ok'
+    else:
+        if cm_snap:
+            windows = _parse_statusline_windows(cm_snap, bucket=bucket)
+            if windows:
+                try:
+                    atomic_json(statusline_snapshot_path(), cm_snap)
+                except OSError:
+                    pass
+                return windows, 'Context Meter', 'ok'
+        if cached:
+            windows = _parse_statusline_windows(cached, bucket=bucket)
+            if windows:
+                return windows, 'statusLine', 'ok'
 
     # Fallback: check recent Antigravity Desktop transcripts for an active HTTP 429 reset notice
     root = antigravity_home(home)
@@ -971,7 +2104,9 @@ def read_antigravity_quota(
     if latest_reset is not None:
         return [{'name': '配额冷却', 'remaining': 0.0, 'resetsAt': latest_reset}], 'Antigravity', 'ag_rate_limited'
 
-    if find_agy_cli() is not None:
+    if clis:
+        if last_err in ('network', 'timeout', 'ag_cli_login', 'ag_cli_error'):
+            return [], 'Antigravity CLI', last_err
         return [], 'Antigravity CLI', 'ag_cli_login'
     return [], 'Antigravity 桌面端', 'ag_desktop_only'
 
@@ -1587,6 +2722,11 @@ def check_antigravity_connection(
     else:
         quota_line += '暂未获取到剩余%（安装官方 agy CLI 并登录即可自动同步）'
 
+    cm_dir = context_meter_state_dir()
+    cm_detected = cm_dir.is_dir()
+    cm_proxy = read_context_meter_proxy() if cm_detected else {}
+    cm_snap, _ = read_context_meter_quota() if cm_detected else (None, 0.0)
+
     lines = [
         'Antigravity 连接检查',
         '桌面应用：' + ('已运行' if desktop_open is True else '已安装（未运行）' if app_paths else ('未检测到 Antigravity.exe' if sys.platform == 'win32' else '未检测到 /Applications/Antigravity.app')),
@@ -1596,6 +2736,15 @@ def check_antigravity_connection(
         quota_line,
         '数据目录：' + str(root),
     ]
+    if cm_detected:
+        cm_tags = []
+        if cm_proxy:
+            cm_tags.append('已继承免 TUN 代理')
+        if cm_snap:
+            cm_tags.append('已兼容本机配额快照')
+        if not cm_tags:
+            cm_tags.append('已兼容 CLI 包装与 Hooks 共存')
+        lines.insert(-1, f'Antigravity Context Meter 兼容：已检测（{" / ".join(cm_tags)}）')
     return dict(
         version=VERSION,
         checked=time.time(),
@@ -1607,6 +2756,7 @@ def check_antigravity_connection(
         hooks_installed=hooks_on,
         quota_windows=windows,
         quota_groups=groups,
+        quota_source=q_source,
         quota_read=known_quota,
         capabilities=caps,
         summary='\n'.join(lines),

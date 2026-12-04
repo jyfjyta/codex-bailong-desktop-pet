@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to create or update (e.g. v1.0.4)'
+        description: 'Release tag to create or update (e.g. v1.0.5)'
         required: true
-        default: 'v1.0.4'
+        default: 'v1.0.5'
       release_version:
-        description: 'Artifact version label (e.g. 1.0.4)'
+        description: 'Artifact version label (e.g. 1.0.5)'
         required: true
-        default: '1.0.4'
+        default: '1.0.5'
 
 permissions:
   contents: write
@@ -111,21 +111,26 @@ jobs:
 
           ---
 
-          ## v1.0.4 核心升级亮点
+          ## v1.0.5 核心升级亮点
 
-          ### 1. 统一「在线角色商店」+ 原生 WebP 精灵表零转码引擎
-          - **设置 → 角色与素材** 整合为统一的 **在线角色商店**：同一入口管理 **白龙娘 · 经典动画（512px / 720px 画质包）** 与 9 套透明 WebP 精灵表扩展角色（`dsh-pet`、`dsh1-pet`、`gpt-pet`、`claude-pet`、`gemini-pet`、`qwen-pet`、`glm-pet`、`grok-pet`、`kimi-pet`），均支持按需下载与即时切换；
-          - 支持 **轻量核心包**（最多 24 个高频互动动作）与 **完整动作包** 分档下载（升级完整包自动复用本地已有素材，无需重复下载），并支持在商店面板内 **一键切换角色 / 切回打字伴侣 / 删除本地素材**；
-          - 新增原生 WebP 网格精灵表解码播放与尺寸自适应：`cropWidth` 居中放大裁切、`flipX` 左朝向自动对齐，支持在切换商店桌宠角色时自动隐藏打字伴侣以免遮挡。
+          ### 1. Antigravity 额度同步升级 + 图形化一键浏览器登录
+          - **优先使用官方无头命令 `agy usage --json`**：彻底替代易超时的交互式伪终端截取方案（Windows 下零弹窗、无需 ConPTY，兼容旧版 CLI 时仍自动回退 `statusLine`），同步更快更稳；
+          - **自动识别 `~/.gemini/bin/agy` 与损坏脚本容错**：新增官方内置 CLI 路径扫描（macOS/Linux `~/.gemini/bin/agy`、Windows `%USERPROFILE%\.gemini\bin\agy.exe`）与文件头可执行校验，自动跳过损坏或跨平台错配脚本，并支持多候选自动回退；
+          - **精准区分错误状态与缓存保留**：区分「未登录 / 网络代理不可达 / 超时 / CLI 异常」，网络波动时保留上次有效额度不清空卡片，点击网络错误卡片直接重试刷新；
+          - **新增图形化「浏览器一键登录」引导**：点击未登录额度卡片不再弹出黑框 cmd/终端窗口，而是在应用内打开向导弹窗，后台自动选择 Google OAuth 并在浏览器打开官方授权页（支持一键重开链接、复制链接及可选授权码粘贴框），授权完成立即自动同步实时额度。
 
-          ### 2. 打字伴侣内置「星空猫娘」+ 自制角色一键导入 + 四边吸附优化
-          - **新增内置双角色「星空猫娘（内置）」**：1:1 糯米团子比例、粉金异色瞳实时五向眼动追踪、9 套 AI 精绘完整表情（眨眼 / 开心 / Wink / 生气 / 打盹 / 星星眼 / 得意 / 委屈泪眼 / 隐私捂眼）、拎起抱键盘立绘与藏青金边三瓣馒头小爪；
-          - **支持用户自制打字伴侣导入**：在 **设置 → 打字 → 打字形象** 新增 **「导入单图角色…」**（PNG/JPG/WebP 白底自动抠图与键盘对齐）、短命名文件夹导入（`idle/happy/wink/...`）、`Monokumakuki/Antigravity-Star-Suite`（`manifest.json` + `frames/*.png`）本地目录转换、自定义形象删除及 **「复制 AI 生图提示词」**；
-          - **操控与边缘吸附优化**：新增 **鼠标移动镜像** 与 **边缘吸附（左右 / 上下独立双选）** 开关；底边吸附改为贴紧物理屏幕底缘（不受 macOS Dock 高度悬空影响）；四边探头时状态胶囊紧贴头顶、四边小手爪尖统一朝外抓边。
+          ### 2. 全面兼容 `antigravity-context-viewer`（Context Meter）
+          - **自动穿透 CLI 包装脚本**：自动识别并解包 `elviscjn-cjn/antigravity-context-viewer` 生成的 `meter-cli-companion.js` 代理脚本与 `.bak` 备份，后台查额度直连原始 `agy` 程序，不干扰其终端标题与会话绑定；
+          - **自动继承免 TUN 本地代理**：读取 `AntigravityContextMeter/modules.json`（严格遵守禁用时 fail-closed 规则）与 `proxy.json`，使用免 TUN 本地代理时也能正常拉取额度与完成浏览器授权；
+          - **零登录共享本机配额快照**：本机已安装运行 `antigravity-context-viewer` 时，即便未安装或未登录 `agy` CLI，也能只读提取其脱敏后的 Gemini 与 Claude/GPT 剩余百分比及重置时间（严格剔除邮箱与凭据字段）；同时与 `auto_guard_hook.js` 及 `statusLine` 配置和平共存、互不覆盖。
 
-          ### 3. 开源署名与更新源边界
-          - 更新 `NOTICE.md`，清晰标注 `hunmer/aboutme-pets`、`lokicorvus/crosspet`（CC BY-NC-SA 4.0）、`PC2005-cloud/dsh-pet` 及 `Antigravity-Star-Suite`（MIT 代码 / 上游 `ASSETS.md`）署名与非商用边界；
-          - 延续 `v1.0.3` 能力：软件自更新源保持 `jyfjyta/codex-bailong-desktop-pet`，经典白龙全尺寸动画包按需下载保持指向 `Wunsch2048/codex-bailong-desktop-pet`。
+          ### 3. 内置「星语猫娘」傲娇角色人格引擎 & 全套立绘精修
+          - **全套 11 张瘦脸灵动新立绘 + 像素级五向眼动追踪**：告别呆板待机与婴儿肥，保留标志性粉金异色瞳、自然柔化眨眼、俏皮 Wink、四芒星眼、傲娇 `:3` 偷笑、顺毛呼噜露虎牙、炸毛飞机耳「哈！」、垂耳瀑布泪、打盹、隐私捂眼与拎后颈大猫尾立绘；
+          - **点击「喵~」互动与猫娘专属触碰状态机**：单击触发专属 `meow.wav` 喵叫音效 + 弹跳与漫画「喵~」飘字（6 秒连戳 3 次炸毛哈气）；摸头两段式从傲娇偷笑软化为顺毛呼噜、摸耳朵超过 1.2 秒触发飞机耳哈气、挠下巴开心 Wink、退格狂删触发瀑布泪；
+          - **独立贴头漫威风气泡 & 动态隐私护盾**：新增全局穿透式贴头小气泡（自动避开屏幕顶缘与探头额头，尊重静音/隐私保护与闲聊开关），密码输入时动态举起「隐私保护·本喵没偷看！」护盾。
+
+          ### 4. 更新源边界
+          - 延续双源分离规则：软件自更新源保持 `jyfjyta/codex-bailong-desktop-pet`，经典白龙全尺寸动画包按需下载保持指向 `Wunsch2048/codex-bailong-desktop-pet`。
 
           ---
 
@@ -145,11 +150,11 @@ jobs:
 
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload "$TAG" --clobber "$WIN_ZIP" "$WIN_SHA" "$MAC_DMG" "$MAC_SHA" SHA256SUMS.txt --repo "${{ github.repository }}"
-            gh release edit "$TAG" --title "${TAG} · macOS & Windows 双端正式版（在线角色商店 + 内置星空猫娘 + 自制导入）" --notes-file release-notes.md --latest --repo "${{ github.repository }}"
+            gh release edit "$TAG" --title "${TAG} · macOS & Windows 双端正式版（星语猫娘傲娇人设 + Antigravity 额度修复与浏览器登录 + Context Meter 兼容）" --notes-file release-notes.md --latest --repo "${{ github.repository }}"
           else
             gh release create "$TAG" "$WIN_ZIP" "$WIN_SHA" "$MAC_DMG" "$MAC_SHA" SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
-              --title "${TAG} · macOS & Windows 双端正式版（在线角色商店 + 内置星空猫娘 + 自制导入）" \
+              --title "${TAG} · macOS & Windows 双端正式版（星语猫娘傲娇人设 + Antigravity 额度修复与浏览器登录 + Context Meter 兼容）" \
               --notes-file release-notes.md \
               --latest
           fi

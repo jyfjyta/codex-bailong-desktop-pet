@@ -813,6 +813,375 @@ class TypingCompanionTests(unittest.TestCase):
                 for pt in reversed(patches):
                     pt.stop()
 
+    def test_persona_normalization_and_defaults_fallback(self):
+        from typing_companion.skins import (
+            effective_trigger_expressions,
+            normalize_skin_persona,
+            resolve_skin_sound,
+        )
+
+        bailong_p = normalize_skin_persona(None, skin_id='bailong')
+        self.assertEqual(bailong_p['style'], 'default')
+        self.assertEqual(bailong_p['privacy_text'], '隐私保护 · 白龙已闭眼')
+        self.assertEqual(bailong_p['ear_zones'], [])
+
+        custom_p = normalize_skin_persona(
+            {
+                'style': 'unknown',
+                'click_sound': '../escape.wav',
+                'ear_zones': [{'cx': 9, 'cy': -1, 'r': 5}, 'bad'],
+                'lines': {'click': [123, 'x' * 120]},
+            },
+            skin_id='my_cat',
+        )
+        self.assertEqual(custom_p['style'], 'default')
+        self.assertEqual(custom_p['privacy_text'], '隐私保护 · 已闭眼遮挡')
+        self.assertEqual(custom_p['click_sound'], '')
+        self.assertEqual(custom_p['ear_zones'], [])
+        self.assertEqual(len(custom_p['lines']['click'][0]), 80)
+
+        cat_p = normalize_skin_persona(
+            {
+                'style': 'tsundere_cat',
+                'privacy_text': '隐私保护 · 本喵没偷看！',
+                'click_sound': 'meow.wav',
+                'default_triggers': {'backspace_spam': 'flustered'},
+                'ear_zones': [{'cx': 0.29, 'cy': 0.17, 'r': 0.088}],
+            },
+            skin_id='star_cat',
+        )
+        self.assertEqual(cat_p['style'], 'tsundere_cat')
+        self.assertEqual(cat_p['privacy_text'], '隐私保护 · 本喵没偷看！')
+        self.assertEqual(len(cat_p['ear_zones']), 1)
+        eff_default = effective_trigger_expressions(cat_p, overrides={})
+        self.assertEqual(eff_default['backspace_spam'], 'flustered')
+        eff_user = effective_trigger_expressions(cat_p, overrides={'backspace_spam': 'smug'})
+        self.assertEqual(eff_user['backspace_spam'], 'smug')
+
+        with tempfile.TemporaryDirectory() as folder:
+            d = Path(folder)
+            (d / 'meow.wav').write_bytes(b'RIFF0000WAVE')
+            self.assertEqual(resolve_skin_sound(d, cat_p), (d / 'meow.wav').resolve())
+            self.assertIsNone(resolve_skin_sound(d, {'click_sound': '../meow.wav'}))
+            self.assertIsNone(resolve_skin_sound(d, {'click_sound': 'missing.wav'}))
+
+    def test_legacy_settings_trigger_override_migration(self):
+        from desktop_core import normalized
+
+        legacy = normalized({'tc_trigger_expressions': {'backspace_spam': 'angry', 'click': 'happy'}})
+        self.assertEqual(legacy['tc_trigger_overrides'], {'click': 'happy'})
+        explicit = normalized({'tc_trigger_overrides': {'backspace_spam': 'angry'}})
+        self.assertEqual(explicit['tc_trigger_overrides'], {'backspace_spam': 'angry'})
+        bad = normalized({'tc_trigger_overrides': {'backspace_spam': 'invalid', 'nope': 'happy'}})
+        self.assertEqual(bad['tc_trigger_overrides'], {})
+
+    def test_tsundere_cat_ear_zone_two_stage_headpat_click_meow_and_hiss(self):
+        from typing_companion.skins import resolve_skin
+
+        star_cat = resolve_skin('star_cat')
+        cat_meta = {
+            'body_size': 512,
+            'persona': {
+                'style': 'tsundere_cat',
+                'display_name': '本喵',
+                'privacy_text': '隐私保护 · 本喵没偷看！',
+                'ear_zones': [
+                    {'cx': 0.290, 'cy': 0.172, 'r': 0.088},
+                    {'cx': 0.776, 'cy': 0.199, 'r': 0.088},
+                ],
+                'default_triggers': {'backspace_spam': 'flustered'},
+            },
+        }
+        r = TypingCompanionRenderer()
+        r.set_skin('star_cat', star_cat['dir'], cat_meta)
+        r.reset_transient(10.0)
+
+        # 1) Ear zone priority over head & sustained >1.2s ear stroke -> angry + hiss particle + poke_hiss
+        ear_lx = r.CHAR_ORIGIN_X + 0.290 * r.CHAR_DRAW_W
+        ear_ly = r.CHAR_ORIGIN_Y + 0.172 * r.CHAR_DRAW_H
+        self.assertEqual(r.hover_zone(ear_lx, ear_ly, COMPANION_W, COMPANION_H), 'ear')
+        self.assertTrue(r.hit_test(ear_lx, ear_ly, COMPANION_W, COMPANION_H))
+        r.on_ear_stroke(6.0, 2.0, 10.1)
+        self.assertIn('ear_touch', r.drain_persona_events())
+        # Keep stroking ear cleanly across >1.2s
+        for step_i in range(1, 7):
+            r.on_ear_stroke(5.0, 1.0, 10.1 + step_i * 0.25)
+        self.assertEqual(r.choose_expression(11.7), 'angry')
+        self.assertIn('poke_hiss', r.drain_persona_events())
+        self.assertTrue(any(pt.kind == 'hiss' for pt in r.particles))
+
+        # 2) Two-stage tsundere headpat: 0.22 < pet_energy < 0.62 -> smug + head_tsundere; >= 0.62 -> happy + note + head_purr
+        r.reset_transient(20.0)
+        r.drain_persona_events()
+        r.on_head_stroke(35.0, 0.0, 20.1)
+        self.assertEqual(r.choose_expression(20.1), 'smug')
+        self.assertIn('head_tsundere', r.drain_persona_events())
+        r.on_head_stroke(40.0, 0.0, 20.2)
+        self.assertEqual(r.choose_expression(20.2), 'happy')
+        self.assertIn('head_purr', r.drain_persona_events())
+        self.assertTrue(any(pt.kind == 'note' for pt in r.particles))
+
+        # 3) Click meow on clicks 1 & 2 (meow particle + 'click'), 3rd click within 6s -> angry + hiss + 'poke_hiss'
+        r.reset_transient(30.0)
+        r.drain_persona_events()
+        r.on_pet_click(30.1)
+        self.assertTrue(any(pt.kind == 'meow' for pt in r.particles))
+        self.assertIn('click', r.drain_persona_events())
+        r.particles.clear()
+        r.on_pet_click(31.5)
+        self.assertTrue(any(pt.kind == 'meow' for pt in r.particles))
+        self.assertIn('click', r.drain_persona_events())
+        r.particles.clear()
+        r.on_pet_click(33.0)
+        self.assertEqual(r.choose_expression(33.1), 'angry')
+        self.assertTrue(any(pt.kind == 'hiss' for pt in r.particles))
+        self.assertIn('poke_hiss', r.drain_persona_events())
+
+        # 4) Click trigger='none' suppresses meow/hiss/events completely
+        r.reset_transient(40.0)
+        r.set_trigger_expressions({'click': 'none'})
+        r.drain_persona_events()
+        for t in (40.1, 41.0, 42.0):
+            self.assertEqual(r.on_pet_click(t), 'none')
+        self.assertEqual(r.particles, [])
+        self.assertEqual(r.drain_persona_events(), [])
+
+        # 5) Flustered spawns tear particle; drag lift emits drag_lifted; paint renders all particles & custom privacy cleanly
+        r.reset_transient(50.0)
+        r.drain_persona_events()
+        r.trigger_flustered(50.1, 2.5)
+        self.assertTrue(any(pt.kind == 'tear' for pt in r.particles))
+        r.set_dragging(True, 50.2)
+        self.assertIn('drag_lifted', r.drain_persona_events())
+        r.set_dragging(False, 50.5)
+        r.set_privacy_mode(True, 51.0)
+        img = QImage(COMPANION_W * 2, COMPANION_H * 2, QImage.Format.Format_RGBA8888)
+        p = QPainter(img)
+        r.paint(p, QRectF(0, 0, COMPANION_W * 2, COMPANION_H * 2), 2.0, 51.1)
+        r.set_privacy_mode(False, 51.2)
+        r._spawn_particle('meow', 120.0, 70.0)
+        r._spawn_particle('hiss', 60.0, 70.0)
+        r._spawn_particle('note', 180.0, 70.0)
+        r._spawn_particle('tear', 200.0, 80.0)
+        r.paint(p, QRectF(0, 0, COMPANION_W * 2, COMPANION_H * 2), 2.0, 51.3)
+        p.end()
+
+        # 6) Switching back to Bailong clears transient cat state and preserves Bailong behavior
+        r.set_skin('bailong', None)
+        self.assertEqual(r.persona['style'], 'default')
+        self.assertEqual(r.persona['privacy_text'], '隐私保护 · 白龙已闭眼')
+        self.assertEqual(r.ear_energy, 0.0)
+        self.assertEqual(r.drain_persona_events(), [])
+        self.assertNotEqual(r.hover_zone(ear_lx, ear_ly, COMPANION_W, COMPANION_H), 'ear')
+        r.on_head_stroke(35.0, 0.0, 60.1)
+        self.assertEqual(r.choose_expression(60.1), 'happy')
+
+    def test_companion_speech_bubble_gating_avoidance_and_privacy_hide(self):
+        from PySide6.QtCore import QRect, Qt
+        from PySide6.QtWidgets import QWidget
+        from typing_companion.controller import TypingCompanionController
+        from typing_companion.speech_bubble import CompanionSpeechBubble
+
+        # 1) SpeechBubble flags: click-through & no-focus, plus avoidance and screen clamping
+        sb = CompanionSpeechBubble()
+        self.assertTrue(bool(sb.windowFlags() & Qt.WindowType.WindowTransparentForInput))
+        self.assertTrue(bool(sb.windowFlags() & Qt.WindowType.WindowDoesNotAcceptFocus))
+
+        screen = QRect(0, 0, 1440, 900)
+        anchor = QRect(1100, 620, 280, 218)
+        avoid = QRect(1120, 560, 220, 54)
+        sb.show_line('哈！别再戳本喵啦！', anchor, avoid, screen, duration_ms=3400, peek_edge='none')
+        self.assertTrue(sb.isVisible())
+        self.assertTrue(screen.contains(sb.geometry()))
+        self.assertFalse(sb.geometry().intersects(avoid))
+        # Peek edges keep bubble cleanly inside screen
+        for edge, a_rect in (
+            ('left', QRect(0, 320, 280, 218)),
+            ('right', QRect(1160, 320, 280, 218)),
+            ('top', QRect(500, 0, 280, 218)),
+            ('bottom', QRect(500, 682, 280, 218)),
+        ):
+            sb.reposition(a_rect, None, screen, peek_edge=edge)
+            self.assertTrue(screen.contains(sb.geometry()), f'peek {edge} clamped inside screen')
+        sb.dismiss()
+        self.assertFalse(sb.isVisible())
+        sb.close()
+
+        # 2) Controller gating, cooldown, non-repeat, immediate hide on privacy & skin switch, meow sound
+        with tempfile.TemporaryDirectory() as folder:
+            tmp = Path(folder)
+            fake_skin = tmp / 'typing-skins' / 'cat_test'
+            fake_skin.mkdir(parents=True)
+            (fake_skin / 'meow.wav').write_bytes(b'RIFF0000WAVE')
+            cat_persona = {
+                'style': 'tsundere_cat',
+                'privacy_text': '隐私保护 · 本喵没偷看！',
+                'click_sound': 'meow.wav',
+                'default_triggers': {'backspace_spam': 'flustered'},
+                'lines': {
+                    'click': ['喵~ 句1', '喵~ 句2'],
+                    'poke_hiss': ['哈！别再戳啦！'],
+                    'ear_touch': ['别摸耳朵！'],
+                    'idle_talk': ['才不是特意陪你的！'],
+                },
+            }
+            fake_pet = QWidget()
+            fake_pet.setGeometry(400, 300, 280, 218)
+            fake_pet.show()
+            fake_pet.settings = {
+                'bubble': True,
+                'commentary': True,
+                'on_top': True,
+                'tc_key_bubbles': True,
+                'tc_privacy_guard': True,
+                'tc_mouse_mirror': True,
+                'tc_skin': 'bailong',
+                'tc_trigger_expressions': {},
+                'tc_trigger_overrides': {},
+            }
+            fake_pet._desktop_hidden = False
+            fake_pet.bubble = None
+
+            ctrl = TypingCompanionController(fake_pet)
+            ctrl.active = True
+            ctrl.renderer.set_skin('cat_test', fake_skin, {'body_size': 512, 'persona': cat_persona})
+            self.assertEqual(ctrl.resolve_click_sound_path(), (fake_skin / 'meow.wav').resolve())
+
+            # Click speaks line 1, cooldown blocks normal spam within 2s, poke_hiss overrides immediately
+            self.assertTrue(ctrl._maybe_speak_persona('click', now=100.0))
+            self.assertTrue(ctrl.speech_bubble.isVisible())
+            first_line = ctrl.speech_bubble.current_text
+            self.assertFalse(ctrl._maybe_speak_persona('ear_touch', now=100.5))
+            self.assertTrue(ctrl._maybe_speak_persona('poke_hiss', now=102.2))
+            self.assertEqual(ctrl.speech_bubble.current_text, '哈！别再戳啦！')
+            # Second click after cooldown picks non-duplicate line
+            self.assertTrue(ctrl._maybe_speak_persona('click', now=106.0))
+            self.assertNotEqual(ctrl.speech_bubble.current_text, first_line)
+
+            # Entering privacy mode immediately hides bubble and blocks sound/speech
+            ctrl._on_privacy_changed(True)
+            self.assertFalse(ctrl.speech_bubble.isVisible())
+            self.assertIsNone(ctrl.resolve_click_sound_path())
+            self.assertFalse(ctrl._maybe_speak_persona('click', now=120.0))
+            ctrl._on_privacy_changed(False)
+
+            # bubble=False or commentary=False suppresses speech
+            fake_pet.settings['bubble'] = False
+            self.assertFalse(ctrl._maybe_speak_persona('click', now=130.0))
+            fake_pet.settings['bubble'] = True
+            fake_pet.settings['commentary'] = False
+            self.assertFalse(ctrl._maybe_speak_persona('click', now=135.0))
+            fake_pet.settings['commentary'] = True
+
+            # Idle talk speaks via comic bubble
+            self.assertTrue(ctrl.maybe_speak_idle_talk(now=145.0))
+            self.assertEqual(ctrl.speech_bubble.current_text, '才不是特意陪你的！')
+
+            # Switching back to bailong immediately hides bubble
+            ctrl.apply_options(dict(fake_pet.settings, tc_skin='bailong'))
+            self.assertFalse(ctrl.speech_bubble.isVisible())
+            self.assertIsNone(ctrl.resolve_click_sound_path())
+            ctrl.stop()
+            fake_pet.close()
+
+    def test_review_fixes_single_click_sound_cache_stability_and_top_avoidance(self):
+        from PySide6.QtCore import QRect
+        from desktop import DesktopPet
+        from typing_companion.speech_bubble import CompanionSpeechBubble
+        import pet as pet_mod
+
+        # 1) Top-edge placement must not overlap the cat's head/ears when side room exists
+        sb = CompanionSpeechBubble()
+        screen = QRect(0, 25, 1440, 875)
+        top_anchor = QRect(600, 25, 280, 218)
+        below_card = QRect(620, 248, 220, 60)
+        sb.show_line('喵~ 才不是在等你！', top_anchor, below_card, screen, duration_ms=3400, peek_edge='none')
+        self.assertTrue(screen.contains(sb.geometry()))
+        self.assertFalse(sb.geometry().intersects(below_card))
+        # Must move beside the head instead of clamping over the center forehead
+        head_core = QRect(top_anchor.left() + 70, top_anchor.top() + 10, 140, 120)
+        self.assertFalse(sb.geometry().intersects(head_core), f'bubble {sb.geometry()} overlapped head {head_core}')
+        # Top-peek with avoid_rect below peeking head must pick side of avoid_rect rather than sitting on peeking head
+        peek_avoid = QRect(620, 118, 220, 54)
+        sb.reposition(top_anchor, peek_avoid, screen, peek_edge='top')
+        self.assertTrue(screen.contains(sb.geometry()))
+        self.assertFalse(sb.geometry().intersects(peek_avoid))
+        self.assertFalse(sb.geometry().intersects(QRect(top_anchor.center().x() - 45, top_anchor.top(), 90, 95)))
+        sb.dismiss()
+        sb.close()
+
+        # 2) End-to-end DesktopPet.single_click(), meow.wav playback, cache stability, privacy silence & position_bubble sync
+        with tempfile.TemporaryDirectory() as folder:
+            tmp = Path(folder)
+            patches = [
+                patch('enhanced.CONFIG', tmp / 'settings.json'),
+                patch('enhanced.STATE_DIR', tmp),
+                patch('desktop.CONFIG', tmp / 'settings.json'),
+                patch('desktop.STATE_DIR', tmp),
+                patch('platform_paths.data_dir', return_value=tmp),
+                patch('desktop_settings.autostart_enabled', return_value=False),
+                patch('codex_startup.enabled', return_value=False),
+            ]
+            for pt in patches:
+                pt.start()
+            try:
+                pet = DesktopPet(monitor=False)
+                pet.show()
+                pet.apply_settings({'typing_companion': True, 'tc_skin': 'star_cat', 'sound': True, 'bubble': True, 'commentary': True})
+                tc = pet.ensure_typing_companion()
+                tc.active = True
+                # Real on-disk star_cat persona is loaded with default_triggers['backspace_spam'] == 'flustered'
+                self.assertEqual(tc.renderer.persona['style'], 'tsundere_cat')
+                self.assertEqual(tc.renderer.trigger_expressions['backspace_spam'], 'flustered')
+
+                played: list = []
+                with patch.object(pet_mod.Pet, 'play_click_sound', side_effect=lambda sound_path=None: played.append(sound_path)):
+                    pet.single_click()
+                    self.assertEqual(len(played), 1)
+                    self.assertIsNotNone(played[0])
+                    self.assertEqual(Path(played[0]).name, 'meow.wav')
+                    self.assertTrue(any(pt.kind == 'meow' for pt in tc.renderer.particles))
+                    self.assertTrue(tc.speech_bubble.isVisible())
+
+                    # Unrelated apply_options must NOT flush sprite cache, clear click_timestamps, or hide visible speech_bubble
+                    tc.renderer._scaled_cache['sentinel'] = object()
+                    prev_clicks = len(tc.renderer.click_timestamps)
+                    tc.apply_options(dict(pet.settings, tc_key_bubbles=False))
+                    self.assertIn('sentinel', tc.renderer._scaled_cache)
+                    self.assertEqual(len(tc.renderer.click_timestamps), prev_clicks)
+                    self.assertTrue(tc.speech_bubble.isVisible())
+
+                    # position_bubble triggers speech bubble reposition sync
+                    with patch.object(tc, 'reposition_speech_bubble', wraps=tc.reposition_speech_bubble) as spy_repop:
+                        pet.position_bubble()
+                        self.assertGreaterEqual(spy_repop.call_count, 1)
+
+                    # Privacy mode silences click sound AND blocks self_talk fallback to Bailong CompactBubble
+                    tc._on_privacy_changed(True)
+                    played.clear()
+                    pet.single_click()
+                    self.assertEqual(played, [])
+                    pet.settings['self_talk'] = True
+                    pet.next_talk = 0.0
+                    pet.status_hold = 0.0
+                    with patch.object(pet, 'say') as spy_say:
+                        pet._move_frame()
+                        spy_say.assert_not_called()
+                    tc._on_privacy_changed(False)
+
+                    # click='none' silences click sound, particles, and bubble
+                    pet.apply_settings({'tc_trigger_overrides': {'click': 'none'}})
+                    tc.renderer.particles.clear()
+                    played.clear()
+                    pet.single_click()
+                    self.assertEqual(played, [])
+                    self.assertEqual(tc.renderer.particles, [])
+                    self.assertFalse(tc.speech_bubble.isVisible())
+                pet.close()
+            finally:
+                for pt in reversed(patches):
+                    pt.stop()
+
 
 if __name__ == '__main__':
     unittest.main()

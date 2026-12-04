@@ -191,7 +191,8 @@ class AntigravityAdapterTests(unittest.TestCase):
             root = Path(tmp) / 'ag'
             (root / 'brain').mkdir(parents=True, exist_ok=True)
             sl = Path(tmp) / 'antigravity-statusline.json'
-            with patch('antigravity_adapter.statusline_snapshot_path', return_value=sl), \
+            with patch.dict(os.environ, {'AG_METER_STATE_DIR': str(Path(tmp) / 'no-cm')}, clear=False), \
+                 patch('antigravity_adapter.statusline_snapshot_path', return_value=sl), \
                  patch('antigravity_adapter.find_agy_cli', return_value=None):
                 windows, _, code = ag.read_antigravity_quota(root)
                 self.assertEqual(windows, [])
@@ -425,18 +426,34 @@ class DualProviderUiTests(unittest.TestCase):
                             APP.processEvents()
                             qbox.assert_called_once()
 
-                    # 2) CLI present + degraded quota -> shows first-time login CTA & opens terminal on click (even via child label)
+                    # 2) CLI present + ag_cli_login -> shows GUI browser login CTA & opens in-app browser login dialog (no raw cmd/terminal!)
                     fake_cli = tmp_dir / 'agy'
                     fake_cli.write_text('#!/bin/sh\n', encoding='utf-8')
+                    fake_cli.chmod(0o755)
                     with patch('antigravity_adapter.find_agy_cli', return_value=fake_cli), \
-                         patch('antigravity_adapter.launch_agy_login_terminal', return_value=True) as launcher:
+                         patch.object(s, 'open_ag_browser_login') as browser_login, \
+                         patch('antigravity_adapter.launch_agy_login_terminal') as terminal_launcher:
                         pet.ag_quota_ready([], 'Antigravity CLI', 'ag_cli_login')
                         APP.processEvents()
+                        self.assertEqual(pet.connection_health.records['quota']['code'], 'ag_cli_login')
                         self.assertTrue(card._actionable)
-                        self.assertIn('首次登录', action_lbl.text())
+                        self.assertIn('浏览器', action_lbl.text())
                         QTest.mouseClick(action_lbl, Qt.MouseButton.LeftButton)
                         APP.processEvents()
-                        launcher.assert_called_once_with(fake_cli)
+                        browser_login.assert_called_once_with(fake_cli)
+                        terminal_launcher.assert_not_called()
+
+                    # 2b) Network error keeps accurate code & clicking card refreshes instead of forcing login
+                    with patch('antigravity_adapter.find_agy_cli', return_value=fake_cli), \
+                         patch.object(pet, 'refresh_quota') as refresh_mock:
+                        pet.ag_quota_ready([], 'Antigravity CLI', 'network')
+                        APP.processEvents()
+                        self.assertEqual(pet.connection_health.records['quota']['code'], 'network')
+                        self.assertTrue(card._actionable)
+                        self.assertIn('刷新', action_lbl.text())
+                        QTest.mouseClick(card, Qt.MouseButton.LeftButton)
+                        APP.processEvents()
+                        refresh_mock.assert_called_once_with(force=True)
 
                     # 3) Quota available -> card returns to calm non-clickable state
                     pet.ag_quota_ready(
@@ -447,9 +464,402 @@ class DualProviderUiTests(unittest.TestCase):
                     APP.processEvents()
                     self.assertFalse(card._actionable)
                     self.assertTrue(action_lbl.isHidden())
+
+                    # 4) Transient network failure after having valid quota preserves previous windows instead of blanking UI
+                    pet.ag_quota_ready([], 'Antigravity CLI', 'network')
+                    APP.processEvents()
+                    self.assertEqual(len(pet.quota_windows), 1)
+                    self.assertEqual(pet.quota_windows[0]['remaining'], 88.0)
                 finally:
                     pet.close()
                     APP.processEvents()
+
+
+class AntigravityQuotaSyncFixTests(unittest.TestCase):
+    def test_find_agy_cli_discovers_gemini_bin_and_skips_broken_batch_wrapper(self):
+        if sys.platform == 'win32':
+            self.skipTest('POSIX exec-format batch wrapper test')
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp)
+            broken = fake_home / '.local' / 'bin' / 'agy'
+            broken.parent.mkdir(parents=True, exist_ok=True)
+            broken.write_bytes(b'@echo off\r\n:: Antigravity Context Meter\r\nsetlocal\r\nnode foo.js %*\r\n')
+            broken.chmod(0o755)
+
+            good = fake_home / '.gemini' / 'bin' / 'agy'
+            good.parent.mkdir(parents=True, exist_ok=True)
+            good.write_text('#!/bin/sh\necho 1.5.22\n', encoding='utf-8')
+            good.chmod(0o755)
+
+            with patch.dict(os.environ, {'HOME': str(fake_home), 'BAILONG_AGY': ''}, clear=False), \
+                 patch('antigravity_adapter.Path.home', return_value=fake_home), \
+                 patch('antigravity_adapter.shutil.which', return_value=str(broken)):
+                found = ag.find_agy_cli()
+                self.assertEqual(found, good.resolve())
+                all_clis = ag.iter_agy_clis()
+                self.assertIn(good.resolve(), all_clis)
+                self.assertNotIn(broken.resolve(), all_clis)
+
+    def test_parse_agy_usage_json_and_error_classification(self):
+        sample_stdout = json.dumps({
+            'conversation_id': '',
+            'status': 'SUCCESS',
+            'command': {
+                'name': 'usage',
+                'data': {
+                    'groups': [
+                        {
+                            'name': 'Gemini Models',
+                            'buckets': [
+                                {'id': 'gemini-weekly', 'window': 'weekly', 'remaining_fraction': 0.4845, 'reset_time': '2026-12-10T02:45:59Z'},
+                                {'id': 'gemini-5h', 'window': '5h', 'remaining_fraction': 0.3519, 'reset_time': '2026-12-04T11:10:00Z'},
+                            ],
+                        },
+                        {
+                            'name': 'Claude and GPT models',
+                            'buckets': [
+                                {'id': '3p-weekly', 'window': 'weekly', 'remaining_fraction': 1, 'reset_time': '1970-01-01T00:00:00Z'},
+                                {'id': '3p-5h', 'window': '5h', 'remaining_fraction': 1, 'reset_time': '1970-01-01T00:00:00Z'},
+                            ],
+                        },
+                    ],
+                },
+            },
+        })
+        parsed = ag._parse_agy_usage_json(sample_stdout)
+        self.assertIsNotNone(parsed)
+        self.assertIn('quota', parsed)
+        self.assertAlmostEqual(parsed['quota']['gemini-5h']['remaining_fraction'], 0.3519)
+        self.assertAlmostEqual(parsed['quota']['gemini-weekly']['remaining_fraction'], 0.4845)
+        self.assertEqual(parsed['quota']['3p-5h']['remaining_fraction'], 1)
+
+        gem = ag._parse_statusline_windows(parsed, bucket='gemini')
+        self.assertEqual([w['remaining'] for w in gem], [35.2, 48.4])
+        tp = ag._parse_statusline_windows(parsed, bucket='3p')
+        self.assertEqual([w['remaining'] for w in tp], [100.0, 100.0])
+        self.assertTrue(tp[0].get('full_unused'))
+
+        self.assertEqual(
+            ag._classify_agy_usage_error(1, '', 'Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.\n'),
+            'ag_cli_login',
+        )
+        self.assertEqual(ag._classify_agy_usage_error(1, '', 'Error: dial tcp: no such host'), 'network')
+        self.assertEqual(ag._classify_agy_usage_error(1, '', 'Error: context deadline exceeded'), 'timeout')
+        self.assertEqual(ag._classify_agy_usage_error(2, '', 'Error: unknown command "usage"'), 'unsupported')
+
+    def test_read_antigravity_quota_uses_usage_json_and_handles_auth_error(self):
+        if sys.platform == 'win32':
+            self.skipTest('POSIX mock shell script test')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'ag'
+            (root / 'brain').mkdir(parents=True, exist_ok=True)
+            sl = Path(tmp) / 'antigravity-statusline.json'
+
+            ok_cli = Path(tmp) / 'agy-ok'
+            ok_cli.write_text(
+                '#!/bin/sh\n'
+                'if [ "$1" = "usage" ] && [ "$2" = "--json" ]; then\n'
+                '  printf \'%s\\n\' \'{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.64,"reset_time":"2026-12-04T11:10:00Z"},{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.82,"reset_time":"2026-12-10T02:45:59Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-5h","window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"},{"id":"3p-weekly","window":"weekly","remaining_fraction":0.91,"reset_time":"2026-12-10T02:45:59Z"}]}]}}}\'\n'
+                '  exit 0\n'
+                'fi\n'
+                'exit 2\n',
+                encoding='utf-8',
+            )
+            ok_cli.chmod(0o755)
+
+            broken_cli = Path(tmp) / 'agy-broken'
+            broken_cli.write_text('#!/bin/sh\necho "broken wrapper" >&2\nexit 127\n', encoding='utf-8')
+            broken_cli.chmod(0o755)
+
+            with patch('antigravity_adapter.statusline_snapshot_path', return_value=sl), \
+                 patch('antigravity_adapter.find_agy_cli', return_value=broken_cli), \
+                 patch('antigravity_adapter.iter_agy_clis', return_value=[broken_cli, ok_cli]):
+                windows, source, code = ag.read_antigravity_quota(root, bucket='gemini', live=True, max_cache_age=0.0)
+                self.assertEqual(code, 'ok')
+                self.assertEqual([w['remaining'] for w in windows], [64.0, 82.0])
+                groups = ag.read_antigravity_all_groups()
+                self.assertEqual(set(groups.keys()), {'gemini', '3p'})
+                self.assertEqual([w['remaining'] for w in groups['3p']], [100.0, 91.0])
+
+            # Unauthenticated CLI returns ag_cli_login cleanly (never falls back to hanging PTY)
+            sl2 = Path(tmp) / 'antigravity-statusline-2.json'
+            auth_cli = Path(tmp) / 'agy-unauth'
+            auth_cli.write_text(
+                '#!/bin/sh\n'
+                'echo "Error: Please sign in to view account usage. Launch the CLI without arguments to sign in." >&2\n'
+                'exit 1\n',
+                encoding='utf-8',
+            )
+            auth_cli.chmod(0o755)
+            with patch.dict(os.environ, {'AG_METER_STATE_DIR': str(Path(tmp) / 'no-cm')}, clear=False), \
+                 patch('antigravity_adapter.statusline_snapshot_path', return_value=sl2), \
+                 patch('antigravity_adapter.find_agy_cli', return_value=auth_cli), \
+                 patch('antigravity_adapter.iter_agy_clis', return_value=[auth_cli]), \
+                 patch('antigravity_adapter.fetch_agy_statusline_quota') as pty_fallback:
+                windows, _, code = ag.read_antigravity_quota(root, bucket='gemini', live=True, max_cache_age=0.0)
+                self.assertEqual(windows, [])
+                self.assertEqual(code, 'ag_cli_login')
+                pty_fallback.assert_not_called()
+
+    def test_extract_oauth_url_and_headless_login_session(self):
+        wrapped = (
+            'Your browser should open automatically. If not:\n\n'
+            ' https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=107100\n'
+            ' 6060591-test.apps.googleusercontent.com&redirect_uri=https%3A%2F%2Fantigravity\n'
+            ' .google%2Foauth-callback&response_type=code&state=abc123XYZ\n\n'
+            ' Copy and paste the URL or click on the link below:\n'
+        )
+        url = ag._extract_oauth_url(wrapped)
+        self.assertEqual(
+            url,
+            'https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=107100'
+            '6060591-test.apps.googleusercontent.com&redirect_uri=https%3A%2F%2Fantigravity'
+            '.google%2Foauth-callback&response_type=code&state=abc123XYZ',
+        )
+
+        if sys.platform == 'win32':
+            return
+        with tempfile.TemporaryDirectory() as tmp:
+            code_log = Path(tmp) / 'received_code.txt'
+            token_file = Path(tmp) / 'antigravity-oauth-token'
+            mock_agy = Path(tmp) / 'mock-agy-login'
+            mock_agy.write_text(
+                f'#!{sys.executable}\n'
+                'import sys, time, pathlib\n'
+                'if len(sys.argv) >= 3 and sys.argv[1] == "usage" and sys.argv[2] == "--json":\n'
+                f'    if pathlib.Path({str(token_file)!r}).is_file():\n'
+                '        print(\'{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.95,"reset_time":"2026-12-04T11:10:00Z"}]}]}}}\')\n'
+                '        sys.exit(0)\n'
+                '    sys.stderr.write("Error: Please sign in to view account usage.\\n")\n'
+                '    sys.exit(1)\n'
+                'print("Welcome to the Antigravity CLI. You are currently not signed in.", flush=True)\n'
+                'print("Select login method:\\n > 1. Google OAuth\\n2. Use a Google Cloud project", flush=True)\n'
+                'sel = sys.stdin.readline()\n'
+                'print("Your browser should open automatically. If not:\\n\\n https://accounts.google.com/o/oauth2/auth?client_id=test&state=xyz\\n\\nIf you aren\'t automatically redirected, paste the authorization code below:", flush=True)\n'
+                'code = sys.stdin.readline().strip()\n'
+                f'pathlib.Path({str(code_log)!r}).write_text(code, encoding="utf-8")\n'
+                f'pathlib.Path({str(token_file)!r}).write_text("ok", encoding="utf-8")\n'
+                'print("Signed in successfully!", flush=True)\n'
+                'time.sleep(0.2)\n',
+                encoding='utf-8',
+            )
+            mock_agy.chmod(0o755)
+
+            urls: list[str] = []
+            done_events: list[tuple[bool, str, object]] = []
+            sl_iso = Path(tmp) / 'isolated-statusline.json'
+            with patch('antigravity_adapter.statusline_snapshot_path', return_value=sl_iso):
+                session = ag.AgyLoginSession(cli=mock_agy, token_path=token_file)
+                session.start(
+                    on_url=lambda u: urls.append(u),
+                    on_done=lambda ok, msg, snap: done_events.append((ok, msg, snap)),
+                )
+                try:
+                    deadline = time.monotonic() + 5.0
+                    while not urls and time.monotonic() < deadline:
+                        time.sleep(0.05)
+                    self.assertEqual(urls, ['https://accounts.google.com/o/oauth2/auth?client_id=test&state=xyz'])
+                    self.assertTrue(session.submit_code('AUTH-CODE-999'))
+                    deadline = time.monotonic() + 5.0
+                    while not done_events and time.monotonic() < deadline:
+                        time.sleep(0.05)
+                    self.assertTrue(done_events)
+                    ok, _, snap = done_events[0]
+                    self.assertTrue(ok)
+                    self.assertIsNotNone(snap)
+                    self.assertEqual(code_log.read_text(encoding='utf-8'), 'AUTH-CODE-999')
+                finally:
+                    session.stop()
+
+    def test_agy_browser_login_dialog_ui_without_terminal(self):
+        from desktop_settings import AgyBrowserLoginDialog
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_cli = Path(tmp) / 'agy'
+            fake_cli.write_text('#!/bin/sh\n', encoding='utf-8')
+            fake_cli.chmod(0o755)
+            dlg = AgyBrowserLoginDialog(fake_cli)
+            try:
+                self.assertFalse(dlg.open_browser_btn.isEnabled())
+                self.assertFalse(dlg.copy_url_btn.isEnabled())
+                dlg._on_url('https://accounts.google.com/o/oauth2/auth?client_id=demo&state=123')
+                APP.processEvents()
+                self.assertTrue(dlg.open_browser_btn.isEnabled())
+                self.assertTrue(dlg.copy_url_btn.isEnabled())
+                completed = []
+                dlg.completed.connect(lambda ok, msg, snap: completed.append((ok, msg, snap)))
+                dlg._on_done(True, '登录成功', {'quota': {'gemini-5h': {'remaining_fraction': 0.5}}})
+                APP.processEvents()
+                self.assertEqual(len(completed), 1)
+                self.assertTrue(completed[0][0])
+            finally:
+                dlg.close()
+                APP.processEvents()
+
+    def test_context_meter_proxy_modules_json_and_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / 'AntigravityContextMeter'
+            state.mkdir(parents=True, exist_ok=True)
+            with patch.dict(os.environ, {'AG_METER_STATE_DIR': str(state)}, clear=False):
+                # 1) Legacy proxy.json works when modules.json absent
+                (state / 'proxy.json').write_text(json.dumps({
+                    'enabled': True,
+                    'httpProxy': 'http://127.0.0.1:10809',
+                    'noProxy': 'localhost,127.0.0.1',
+                }), encoding='utf-8')
+                px = ag.read_context_meter_proxy()
+                self.assertEqual(px.get('HTTP_PROXY'), 'http://127.0.0.1:10809')
+                self.assertEqual(px.get('HTTPS_PROXY'), 'http://127.0.0.1:10809')
+
+                # 2) Unified modules.json with enabled=False fails closed (never falls back to legacy proxy.json!)
+                (state / 'modules.json').write_text(json.dumps({
+                    'modules': {'proxy': {'enabled': False, 'httpProxy': 'http://127.0.0.1:7897'}}
+                }), encoding='utf-8')
+                self.assertEqual(ag.read_context_meter_proxy(), {})
+
+                # 3) Unified modules.json with enabled=True activates no-TUN proxy
+                (state / 'modules.json').write_text(json.dumps({
+                    'modules': {'proxy': {'enabled': True, 'httpProxy': '127.0.0.1:7897', 'allProxy': 'socks5://127.0.0.1:7898'}}
+                }), encoding='utf-8')
+                px2 = ag.read_context_meter_proxy()
+                self.assertEqual(px2.get('HTTP_PROXY'), 'http://127.0.0.1:7897')
+                self.assertEqual(px2.get('HTTPS_PROXY'), 'http://127.0.0.1:7897')
+                self.assertEqual(px2.get('ALL_PROXY'), 'socks5://127.0.0.1:7898')
+
+    def test_context_meter_wrapper_unwrap_extracts_target_and_proxy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            raw_bin = Path(tmp) / ('agy.exe' if sys.platform == 'win32' else 'agy-real')
+            if sys.platform == 'win32':
+                raw_bin.write_bytes(b'MZ' + b'\x00' * 128)
+            else:
+                raw_bin.write_text('#!/bin/sh\necho 1.5.22\n', encoding='utf-8')
+                raw_bin.chmod(0o755)
+
+            wrapper = Path(tmp) / ('agy.cmd' if sys.platform == 'win32' else 'agy')
+            wrapper.write_bytes((
+                '@echo off\r\n'
+                ':: Antigravity Context Meter - Enhanced Proxy Wrapper with Context Companion\r\n'
+                'setlocal\r\n'
+                'set HTTP_PROXY=http://127.0.0.1:7890\r\n'
+                f'node "/opt/antigravity-context-viewer/meter-cli-companion.js" --run "{raw_bin}" %*\r\n'
+                'exit /b %errorlevel%\r\n'
+            ).encode('utf-8'))
+            if sys.platform != 'win32':
+                wrapper.chmod(0o755)
+
+            is_wrap, targets, proxy_env = ag._unwrap_context_meter_wrapper(wrapper)
+            self.assertTrue(is_wrap)
+            self.assertIn(raw_bin.resolve(), [t.resolve() for t in targets])
+            self.assertEqual(proxy_env.get('HTTP_PROXY'), 'http://127.0.0.1:7890')
+
+            # iter_agy_clis must resolve to the unwrapped direct binary, never the companion wrapper
+            with patch.dict(os.environ, {'BAILONG_AGY': str(wrapper)}, clear=False), \
+                 patch('antigravity_adapter.Path.home', return_value=Path(tmp)), \
+                 patch('antigravity_adapter.shutil.which', return_value=str(wrapper)):
+                clis = ag.iter_agy_clis()
+                self.assertIn(raw_bin.resolve(), clis)
+                self.assertNotIn(wrapper.resolve(), clis)
+
+    def test_context_meter_quota_zero_login_sync_and_privacy_sanitization(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'ag'
+            (root / 'brain').mkdir(parents=True, exist_ok=True)
+            sl = Path(tmp) / 'antigravity-statusline.json'
+            cm_state = Path(tmp) / 'AntigravityContextMeter'
+            cm_state.mkdir(parents=True, exist_ok=True)
+            now_ms = int(time.time() * 1000)
+
+            (cm_state / 'accounts_v1.json').write_text(json.dumps({
+                'version': 1,
+                'activeAccountEmail': 'secret-user@example.com',
+                'accounts': {
+                    'secret-user@example.com': {
+                        'email': 'secret-user@example.com',
+                        'tierName': 'Google AI Pro',
+                        'credential': {'refreshToken': '1//SUPER-SECRET-REFRESH-TOKEN'},
+                        'lastQuotaUpdatedAtMs': now_ms,
+                        'quotaSnapshot': {
+                            'syncState': 'fresh',
+                            'fetchedAtMs': now_ms,
+                            'pools': [
+                                {
+                                    'poolKey': 'shared_gemini_main',
+                                    'noPermission': False,
+                                    'buckets': [
+                                        {'windowKey': '5h', 'remainingFraction': 0.645, 'resetTimeIso': '2026-12-04T11:10:00Z'},
+                                        {'windowKey': 'weekly', 'remainingFraction': 0.812, 'resetTimeIso': '2026-12-10T02:45:59Z'},
+                                    ],
+                                },
+                                {
+                                    'poolKey': 'shared_3p_pool',
+                                    'noPermission': False,
+                                    'buckets': [
+                                        {'windowKey': '5h', 'remainingFraction': 1, 'resetTimeIso': None},
+                                        {'windowKey': 'weekly', 'remainingFraction': 1, 'resetTimeIso': None},
+                                    ],
+                                },
+                            ],
+                        },
+                    }
+                },
+            }), encoding='utf-8')
+
+            with patch.dict(os.environ, {'AG_METER_STATE_DIR': str(cm_state)}, clear=False), \
+                 patch('antigravity_adapter.statusline_snapshot_path', return_value=sl), \
+                 patch('antigravity_adapter.find_agy_cli', return_value=None):
+                # Even without agy CLI installed/logged in, Context Meter quota syncs cleanly!
+                windows, source, code = ag.read_antigravity_quota(root, bucket='gemini', live=True, max_cache_age=0.0)
+                self.assertEqual(code, 'ok')
+                self.assertEqual(source, 'Context Meter')
+                self.assertEqual([w['remaining'] for w in windows], [64.5, 81.2])
+
+                groups = ag.read_antigravity_all_groups()
+                self.assertEqual(set(groups.keys()), {'gemini', '3p'})
+                self.assertEqual([w['remaining'] for w in groups['3p']], [100.0, 100.0])
+                self.assertTrue(groups['3p'][0].get('full_unused'))
+
+                # Persisted snapshot must NEVER contain email or credential tokens
+                raw_saved = sl.read_text(encoding='utf-8')
+                self.assertNotIn('secret-user@example.com', raw_saved)
+                self.assertNotIn('SUPER-SECRET-REFRESH-TOKEN', raw_saved)
+
+            # Secondary fallback: task_quota_history_v1.json when accounts_v1.json is absent
+            (cm_state / 'accounts_v1.json').unlink()
+            sl2 = Path(tmp) / 'antigravity-statusline-hist.json'
+            (cm_state / 'task_quota_history_v1.json').write_text(json.dumps({
+                'schemaVersion': 1,
+                'savedAtMs': now_ms,
+                'sessions': [{
+                    'sessionId': 'sess-1',
+                    'recencyMs': now_ms,
+                    'entries': [{
+                        'poolKey': 'shared_gemini_main',
+                        'windows': {
+                            '5h': {'afterFraction': 0.72, 'afterResetTimeIso': '2026-12-04T11:10:00Z', 'settledAtMs': now_ms},
+                            'weekly': {'afterFraction': 0.55, 'afterResetTimeIso': '2026-12-10T02:45:59Z', 'settledAtMs': now_ms},
+                        },
+                    }],
+                }],
+            }), encoding='utf-8')
+            with patch.dict(os.environ, {'AG_METER_STATE_DIR': str(cm_state)}, clear=False), \
+                 patch('antigravity_adapter.statusline_snapshot_path', return_value=sl2), \
+                 patch('antigravity_adapter.find_agy_cli', return_value=None):
+                windows_h, source_h, code_h = ag.read_antigravity_quota(root, bucket='gemini', live=True, max_cache_age=0.0)
+                self.assertEqual(code_h, 'ok')
+                self.assertEqual(source_h, 'Context Meter')
+                self.assertEqual([w['remaining'] for w in windows_h], [72.0, 55.0])
+
+            # Coexistence check: configure_hooks preserves antigravity-context-viewer autoguard hook
+            hooks_cfg = Path(tmp) / 'hooks.json'
+            cm_hook = {'type': 'command', 'command': 'node "/opt/antigravity-context-viewer/autoguard/auto_guard_hook.js"'}
+            hooks_cfg.write_text(json.dumps({'hooks': {'PreToolUse': [{'matcher': '.*', 'hooks': [cm_hook]}]}}), encoding='utf-8')
+            with patch.dict(os.environ, {'BAILONG_ANTIGRAVITY_HOOKS_CONFIG': str(hooks_cfg), 'LOCALAPPDATA': tmp}), \
+                 patch('antigravity_adapter.data_dir', return_value=Path(tmp)):
+                ag.configure_hooks(True, hooks_cfg)
+                saved_on = json.loads(hooks_cfg.read_text(encoding='utf-8'))
+                self.assertTrue(any('auto_guard_hook.js' in json.dumps(e) for e in saved_on['hooks']['PreToolUse']))
+                ag.configure_hooks(False, hooks_cfg)
+                saved_off = json.loads(hooks_cfg.read_text(encoding='utf-8'))
+                self.assertEqual(saved_off['hooks']['PreToolUse'], [{'matcher': '.*', 'hooks': [cm_hook]}])
 
 
 if __name__ == '__main__':

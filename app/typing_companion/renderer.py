@@ -1,6 +1,7 @@
 """v8 Compact Steam-BongoCat Bailong Renderer: 100% original-art shoulder-pivoted cuffed paws with live swing, mouse-glide & lift-slap."""
 from __future__ import annotations
 
+import copy
 import json
 import math
 import random
@@ -21,7 +22,12 @@ from PySide6.QtGui import (
 )
 
 from .layout import COMPANION_H, COMPANION_W, DESK_TILT_DEG, LINEART_HEX, TAIL_KEY_IDS, UI_FONT_FAMILY, PerspectiveDeck
-from .skins import DEFAULT_TRIGGER_EXPRESSIONS, builtin_assets_dir, normalize_trigger_expressions
+from .skins import (
+    DEFAULT_TRIGGER_EXPRESSIONS,
+    builtin_assets_dir,
+    normalize_skin_persona,
+    normalize_trigger_expressions,
+)
 
 
 class Spring:
@@ -148,6 +154,8 @@ class TypingCompanionRenderer:
         self.asset_dir = self.default_asset_dir
         self.skin_id = 'bailong'
         self.skin_dir: Path | None = None
+        self._skin_meta: dict | None = None
+        self.persona: dict = normalize_skin_persona(None, skin_id='bailong')
         self.trigger_expressions: dict[str, str] = dict(DEFAULT_TRIGGER_EXPRESSIONS)
         self.deck = PerspectiveDeck()
         self._raw_images: dict[str, QImage] | None = None
@@ -198,6 +206,13 @@ class TypingCompanionRenderer:
         self._last_ptr_norm: tuple[float, float] | None = None
         self.blush_amount = 0.0
         self.cheek_energy = 0.0
+        self.ear_energy = 0.0
+        self._ear_stroke_started_at = -100.0
+        self._ear_last_stroke_at = -100.0
+        self._ear_event_emitted = False
+        self._head_stage = 0
+        self._cheek_event_emitted = False
+        self._persona_events: list[str] = []
         self._curr_expr = 'idle'
         self._prev_expr = 'idle'
         self._expr_blend = 1.0
@@ -352,6 +367,23 @@ class TypingCompanionRenderer:
         ly = max(12.0, min(40.0, pk.local_center.y() - 1.5))
         return self.deck.local_to_world_xy(lx, ly)
 
+    def _is_tsundere_cat(self) -> bool:
+        return self.persona.get('style') == 'tsundere_cat'
+
+    def _emit_persona_event(self, event_key: str) -> None:
+        if not event_key:
+            return
+        if len(self._persona_events) >= 16:
+            self._persona_events.pop(0)
+        self._persona_events.append(event_key)
+
+    def drain_persona_events(self) -> list[str]:
+        if not self._persona_events:
+            return []
+        out = list(self._persona_events)
+        self._persona_events.clear()
+        return out
+
     def _load_geometry_meta(self, folder: Path, extra_meta: dict | None = None) -> None:
         self._body_size = 512.0
         self._eye_center_norm = (0.5078, 0.5020)
@@ -372,6 +404,7 @@ class TypingCompanionRenderer:
                     pass
         if isinstance(extra_meta, dict):
             sources.append(extra_meta)
+        raw_persona: object = None
         for meta in sources:
             if 'version' in meta and meta.get('version', 0) < 8 and 'skin.json' not in str(meta):
                 pass
@@ -388,19 +421,32 @@ class TypingCompanionRenderer:
                     self._paw_meta['left'] = dict(meta['paw_l'])
                 if isinstance(meta.get('paw_r'), dict):
                     self._paw_meta['right'] = dict(meta['paw_r'])
+                if 'persona' in meta and isinstance(meta.get('persona'), dict):
+                    raw_persona = meta.get('persona')
             except (TypeError, ValueError, KeyError):
                 pass
+        self.persona = normalize_skin_persona(raw_persona, skin_id=self.skin_id)
 
     def set_skin(self, skin_id: str, skin_dir: Path | None, meta: dict | None = None) -> bool:
         """Switch active typing companion skin folder and flush cached sprites cleanly."""
         target_id = str(skin_id or 'bailong').strip() or 'bailong'
         target_dir = None if (target_id == 'bailong' or skin_dir is None) else Path(skin_dir)
-        if target_id == self.skin_id and target_dir == self.skin_dir:
+        same_target = target_id == self.skin_id and target_dir == self.skin_dir
+        if same_target and (meta is None or meta == self._skin_meta):
             return False
         self.skin_id = target_id
         self.skin_dir = target_dir
+        self._skin_meta = copy.deepcopy(meta) if isinstance(meta, dict) else None
         self.asset_dir = target_dir if target_dir is not None else self.default_asset_dir
         self._load_geometry_meta(self.asset_dir, extra_meta=meta)
+        self.ear_energy = 0.0
+        self._ear_stroke_started_at = -100.0
+        self._ear_last_stroke_at = -100.0
+        self._ear_event_emitted = False
+        self._head_stage = 0
+        self._cheek_event_emitted = False
+        self.click_timestamps.clear()
+        self._persona_events.clear()
         self._raw_images = None
         self._pixmaps = None
         self._scaled_key = None
@@ -504,7 +550,11 @@ class TypingCompanionRenderer:
         if self.pet_energy > 0.22:
             expr = self.trigger_expressions.get('head_stroke', 'happy')
             if expr != 'none':
+                if self._is_tsundere_cat() and self.pet_energy < 0.62:
+                    return 'smug'
                 return expr
+        if self.ear_energy > 0.18 and self._is_tsundere_cat():
+            return 'smug'
         if now < self.happy_until:
             return 'happy'
         if self.cheek_energy > 0.22:
@@ -522,6 +572,8 @@ class TypingCompanionRenderer:
             dur = self._idle_act['dur']
             if 0.12 <= (now - t0) / max(0.01, dur) <= 0.88:
                 return 'blink'
+        if self._idle_act is not None and self._idle_act.get('kind') == 'derp_stare':
+            return 'sleepy'
         if self._idle_act is not None and self._idle_act.get('kind') == 'doze_nod' and not self._doze_jolt_fired:
             return 'sleepy'
         if self.drowsy:
@@ -600,6 +652,14 @@ class TypingCompanionRenderer:
         self._last_ptr_norm = None
         self.blush_amount = 0.0
         self.cheek_energy = 0.0
+        self.ear_energy = 0.0
+        self._ear_stroke_started_at = -100.0
+        self._ear_last_stroke_at = -100.0
+        self._ear_event_emitted = False
+        self._head_stage = 0
+        self._cheek_event_emitted = False
+        self._persona_events.clear()
+        self.particles.clear()
         self._curr_expr = 'idle'
         self._prev_expr = 'idle'
         self._expr_blend = 1.0
@@ -673,6 +733,8 @@ class TypingCompanionRenderer:
                 self.drag_spring.kick(1.8)
                 self.drag_swing_spring.kick(random.choice((-0.75, 0.75)))
                 self.squash_spring.kick(-1.4)
+                if self._is_tsundere_cat() and not self.privacy_mode and self.peek_edge == 'none':
+                    self._emit_persona_event('drag_lifted')
         else:
             self.drag_vel_x = 0.0
             self._drag_raw_vx = 0.0
@@ -773,10 +835,54 @@ class TypingCompanionRenderer:
             self.angry_until = 0.0
             self.flustered_until = 0.0
         self.pet_dir_x = max(-1.0, min(1.0, self.pet_dir_x * 0.84 + (dx / max(4.0, dist)) * 0.30))
+        if self.cheek_energy > 0.22 and not self._cheek_event_emitted:
+            self._cheek_event_emitted = True
+            if self._is_tsundere_cat():
+                self._emit_persona_event('chin_scratch')
+                self._spawn_particle('note', *self._fx_anchor())
         if self.cheek_energy > 0.26 and random.random() < 0.15:
             hx = random.uniform(44.0, 56.0) if random.random() < 0.5 else random.uniform(222.0, 236.0)
-            self._spawn_particle('heart', hx, random.uniform(66.0, 82.0))
+            p_kind = 'note' if (self._is_tsundere_cat() and random.random() < 0.45) else 'heart'
+            self._spawn_particle(p_kind, hx, random.uniform(66.0, 82.0))
         return self.cheek_energy > 0.22 or prev <= 0.22
+
+    def on_ear_stroke(self, dx: float, dy: float, now: float) -> bool:
+        """Cat-ear hover/touch: sensitive twitch + tsundere blush; sustained >1.2s provokes airplane-ear hiss!"""
+        dist = math.hypot(dx, dy)
+        if dist < 1.0 or not self._is_tsundere_cat() or self.privacy_mode:
+            return False
+        self._wake_up(now)
+        self._cancel_idle_vignette(now)
+        if now - self._ear_last_stroke_at > 0.45:
+            self._ear_stroke_started_at = now
+            self._ear_event_emitted = False
+        self._ear_last_stroke_at = now
+        prev = self.ear_energy
+        self.ear_energy = min(1.0, self.ear_energy + dist * 0.018)
+        self.pet_lean_spring.kick((-1.0 if dx >= 0 else 1.0) * 0.28)
+        self.bob_spring.kick(-4.0)
+        if not self._ear_event_emitted:
+            self._ear_event_emitted = True
+            self.smug_until = max(self.smug_until, now + 1.4)
+            self._emit_persona_event('ear_touch')
+        if (now - self._ear_stroke_started_at) >= 1.2:
+            self.ear_energy = 0.0
+            self._ear_stroke_started_at = now + 2.0
+            self._ear_event_emitted = False
+            self._trigger_cat_hiss(now, duration=2.6)
+            return True
+        return self.ear_energy > 0.18 or prev <= 0.18
+
+    def _trigger_cat_hiss(self, now: float, duration: float = 2.8) -> None:
+        """Feisty airplane-ear catgirl hiss with comic '哈!' particle and anger shiver."""
+        self._clear_transient_expressions()
+        self.pet_energy = 0.0
+        self._head_stage = 0
+        self.trigger_angry(now, duration)
+        self._expr_changed_at = now
+        self.squash_spring.kick(2.4)
+        self._spawn_particle('hiss', *self._fx_anchor('left'))
+        self._emit_persona_event('poke_hiss')
 
     def set_privacy_mode(self, active: bool, now: float) -> None:
         if self.privacy_mode == active:
@@ -860,11 +966,14 @@ class TypingCompanionRenderer:
         self.bob_spring.kick(-8.0)
 
     def trigger_flustered(self, now: float, duration: float = 2.4) -> None:
-        """Teary flustered Bailong (💧) when shaken or spamming Backspace."""
+        """Teary flustered expression (💧) when shaken or spamming Backspace."""
         self.flustered_until = max(self.flustered_until, now + duration)
         self._wake_up(now)
         self.bob_spring.kick(12.0)
         self.pet_lean_spring.kick(random.choice((-0.55, 0.55)))
+        if self._is_tsundere_cat():
+            self._spawn_particle('tear', *self._fx_anchor('left'))
+            self._spawn_particle('tear', *self._fx_anchor('right'))
 
     def _clear_transient_expressions(self) -> None:
         self.angry_until = self.flustered_until = self.starry_until = self.celebrate_until = 0.0
@@ -925,11 +1034,26 @@ class TypingCompanionRenderer:
             self.bob_spring.kick(-10.0)
 
     def on_pet_click(self, now: float) -> str:
-        """Single click pokes Bailong -> triggers configured click expression (default: non-repeating random)."""
-        # Clear previous transient expression timers so every click immediately shows the newly rolled reaction.
+        """Single click pokes companion -> click meow/hiss for tsundere_cat or configured expression."""
+        preset = self.trigger_expressions.get('click', 'random')
+        if not preset or preset == 'none':
+            return 'none'
         self._clear_transient_expressions()
         self.pet_energy = 0.0
-        preset = self.trigger_expressions.get('click', 'random')
+        self._head_stage = 0
+        if self._is_tsundere_cat() and not self.privacy_mode:
+            self.click_timestamps = [t for t in self.click_timestamps if (now - t) <= 6.0]
+            self.click_timestamps.append(now)
+            if len(self.click_timestamps) >= 3:
+                self.click_timestamps.clear()
+                self._trigger_cat_hiss(now, duration=2.8)
+                return 'angry'
+            chosen = self.trigger_by_name(preset, now, 2.2)
+            self.bob_spring.kick(-11.0)
+            self.squash_spring.kick(-2.2)
+            self._spawn_particle('meow', *self._fx_anchor('right'))
+            self._emit_persona_event('click')
+            return chosen or 'none'
         chosen = self.trigger_by_name(preset, now, 2.2)
         return chosen or 'none'
 
@@ -945,6 +1069,19 @@ class TypingCompanionRenderer:
             self.angry_until = 0.0
             self.flustered_until = 0.0
         self.pet_dir_x = max(-1.0, min(1.0, self.pet_dir_x * 0.82 + (dx / max(4.0, dist)) * 0.35))
+        if self._is_tsundere_cat() and self.trigger_expressions.get('head_stroke', 'happy') != 'none':
+            if self.pet_energy >= 0.62:
+                if self._head_stage < 2:
+                    self._head_stage = 2
+                    self._emit_persona_event('head_purr')
+                    self._spawn_particle('note', *self._fx_anchor('left'))
+                    self._spawn_particle('heart', *self._fx_anchor('right'))
+                elif random.random() < 0.16:
+                    self._spawn_particle('note' if random.random() < 0.65 else 'heart', *self._fx_anchor())
+            elif self.pet_energy > 0.22 and self._head_stage < 1:
+                self._head_stage = 1
+                self._emit_persona_event('head_tsundere')
+            return self.pet_energy > 0.22 or prev <= 0.22
         if self.pet_energy > 0.28 and random.random() < 0.12:
             self._spawn_particle('spark' if random.random() < 0.5 else 'heart', *self._fx_anchor())
         return self.pet_energy > 0.22 or prev <= 0.22
@@ -976,6 +1113,8 @@ class TypingCompanionRenderer:
                     self.backspace_timestamps.clear()
                     self._burst_key_count = 0
                     self.trigger_by_name(self.trigger_expressions.get('backspace_spam', 'angry'), now, 2.6)
+                    if self._is_tsundere_cat():
+                        self._emit_persona_event('backspace_spam')
 
         pk = self.deck.resolve_vk(vk)
         if pk is None:
@@ -1151,7 +1290,7 @@ class TypingCompanionRenderer:
             return True
         if (0.01 < self.peek_hover < 0.99) or abs(self.peek_hover_spring.v) > 0.02:
             return True
-        if self._expr_blend < 0.99 or self.dizzy_amount > 0.02 or self.cheek_energy > 0.05:
+        if self._expr_blend < 0.99 or self.dizzy_amount > 0.02 or self.cheek_energy > 0.05 or self.ear_energy > 0.05:
             return True
         if self.pressed_keys or self.mouse_left or self.mouse_right or self.mouse_middle:
             return True
@@ -1294,6 +1433,10 @@ class TypingCompanionRenderer:
                     look_gx = self._idle_act['gx'] * env
                     look_gy = self._idle_act['gy'] * env
                     extra_lean = (self._idle_act['gx'] / 6.0) * 0.032 * env
+                elif kind == 'ear_flick':
+                    extra_lean = math.sin(u * math.pi * 4.0) * 0.042 * (1.0 - u)
+                elif kind == 'derp_stare':
+                    extra_bob = 0.6 * math.sin(u * math.pi)
                 elif kind == 'doze_nod':
                     if u < 0.72:
                         p = u / 0.72
@@ -1313,7 +1456,10 @@ class TypingCompanionRenderer:
             self._doze_jolt_fired = False
             self._idle_act = {'kind': 'doze_nod', 't0': now, 'dur': 2.8}
         elif idle_for >= 7.5 and not self.drowsy and now >= self._next_idle_act_at:
-            kind = random.choice(('head_tilt', 'ambient_look', 'slow_blink', 'paw_fidget'))
+            choices_v = ('head_tilt', 'ambient_look', 'slow_blink', 'paw_fidget')
+            if self._is_tsundere_cat():
+                choices_v = choices_v + ('ear_flick', 'derp_stare')
+            kind = random.choice(choices_v)
             if kind == 'head_tilt':
                 self._idle_act = {'kind': kind, 't0': now, 'dur': 2.2, 'dir': random.choice((-1.0, 1.0))}
             elif kind == 'ambient_look':
@@ -1326,6 +1472,10 @@ class TypingCompanionRenderer:
                 }
             elif kind == 'slow_blink':
                 self._idle_act = {'kind': kind, 't0': now, 'dur': 0.44}
+            elif kind == 'ear_flick':
+                self._idle_act = {'kind': kind, 't0': now, 'dur': 0.55}
+            elif kind == 'derp_stare':
+                self._idle_act = {'kind': kind, 't0': now, 'dur': 1.80}
             else:
                 self._idle_act = {'kind': kind, 't0': now, 'dur': 1.25}
         return extra_lean, extra_bob, look_gx, look_gy
@@ -1456,9 +1606,16 @@ class TypingCompanionRenderer:
 
         self.pet_energy *= math.exp(-1.35 * dt)
         self.cheek_energy *= math.exp(-1.20 * dt)
+        self.ear_energy *= math.exp(-1.80 * dt)
+        if self.pet_energy <= 0.12:
+            self._head_stage = 0
+        if self.cheek_energy <= 0.10:
+            self._cheek_event_emitted = False
+        if self.ear_energy <= 0.08:
+            self._ear_event_emitted = False
         if self.pet_energy < 0.05 and self.cheek_energy < 0.05:
             self.pet_dir_x *= math.exp(-4.0 * dt)
-        blush_target = max(self.pet_energy, self.cheek_energy, 0.72 if now < self.happy_until else 0.0)
+        blush_target = max(self.pet_energy, self.cheek_energy, self.ear_energy * 0.85, 0.72 if now < self.happy_until else 0.0)
         self.blush_amount += (blush_target - self.blush_amount) * (1.0 - math.exp(-7.0 * dt))
         if self.blush_amount < 0.01 and blush_target <= 0.01:
             self.blush_amount = 0.0
@@ -1594,18 +1751,46 @@ class TypingCompanionRenderer:
         return max(-3.2, min(4.2, self.bob_spring.x))
 
     def _spawn_particle(self, kind: str, x: float, y: float) -> None:
-        if len(self.particles) >= 10:
+        if len(self.particles) >= 12:
             return
+        vx = random.uniform(-6.0, 6.0)
+        vy = -20.0 - random.uniform(0.0, 9.0)
+        if kind == 'zzz':
+            vx = 6.0
+        elif kind in ('hiss', 'meow'):
+            vx = random.uniform(-4.0, 4.0)
+            vy = -16.0
+        elif kind == 'note':
+            vx = random.uniform(-8.0, 8.0)
+            vy = -22.0
+        elif kind == 'tear':
+            vx = random.uniform(-10.0, 10.0)
+            vy = -8.0
         self.particles.append(
             FxParticle(
                 kind=kind,
                 x=x,
                 y=y,
-                vx=random.uniform(-6.0, 6.0) if kind != 'zzz' else 6.0,
-                vy=-20.0 - random.uniform(0.0, 9.0),
+                vx=vx,
+                vy=vy,
                 life=1.0,
             )
         )
+
+    def _ear_zone_centers_logical(self) -> list[tuple[float, float, float]]:
+        zones = self.persona.get('ear_zones') if isinstance(self.persona, dict) else None
+        if not zones:
+            return []
+        ox = self.CHAR_ORIGIN_X + self.shift_spring.x
+        oy = self.CHAR_ORIGIN_Y + self._clamped_bob()
+        out: list[tuple[float, float, float]] = []
+        for item in zones:
+            out.append((
+                ox + float(item['cx']) * self.CHAR_DRAW_W,
+                oy + float(item['cy']) * self.CHAR_DRAW_H,
+                float(item['r']) * self.CHAR_DRAW_W,
+            ))
+        return out
 
     def hit_test(self, x: float, y: float, widget_w: float, widget_h: float) -> bool:
         if widget_w <= 0 or widget_h <= 0:
@@ -1622,6 +1807,9 @@ class TypingCompanionRenderer:
             if edge == 'top':
                 return ly <= max_reach and abs(lx - cx) <= 96.0
             return ly >= (COMPANION_H - max_reach) and abs(lx - cx) <= 96.0
+        for ex, ey, er in self._ear_zone_centers_logical():
+            if math.hypot(lx - ex, ly - ey) <= er:
+                return True
         dl = self.deck.world_to_local(QPointF(lx, ly))
         if QRectF(-100.0, -3.0, 220.0, 66.0).contains(dl):
             return True
@@ -1630,10 +1818,10 @@ class TypingCompanionRenderer:
         return (dx * dx + dy * dy) <= 1.0
 
     def is_head_point(self, x: float, y: float, widget_w: float, widget_h: float) -> bool:
-        return self.hover_zone(x, y, widget_w, widget_h) == 'head'
+        return self.hover_zone(x, y, widget_w, widget_h) in ('head', 'ear')
 
     def hover_zone(self, x: float, y: float, widget_w: float, widget_h: float) -> str:
-        """Distinguish headpat zone, cheek/chin rub zone, and body zone."""
+        """Distinguish cat-ear zone, headpat zone, cheek/chin rub zone, and body zone."""
         if widget_w <= 0 or widget_h <= 0:
             return 'none'
         lx = x * (COMPANION_W / widget_w)
@@ -1645,6 +1833,10 @@ class TypingCompanionRenderer:
             if edge in ('top', 'bottom'):
                 return 'head' if abs(lx - cx) <= 60.0 else 'body'
             return 'head' if abs(ly - cy) <= 58.0 else 'body'
+        if not self.privacy_mode:
+            for ex, ey, er in self._ear_zone_centers_logical():
+                if math.hypot(lx - ex, ly - ey) <= er:
+                    return 'ear'
         eye = self.eye_logical_pos()
         if math.hypot(lx - eye.x(), ly - (eye.y() - 16.0)) <= 48.0:
             return 'head'
@@ -2327,17 +2519,25 @@ class TypingCompanionRenderer:
         painter.setPen(QPen(QColor('#7d6aa8'), 1.3))
         painter.drawPolygon(poly)
 
-        badge = QRectF(self.deck.KB_LOCAL_CX - 54.0, (self.deck.KB_TOP_Y + self.deck.KB_BOT_Y) * 0.5 - 9.5, 108.0, 19.0)
-        painter.setBrush(QColor('#fcfbfe'))
-        painter.setPen(QPen(QColor(LINEART_HEX), 1.4))
-        painter.drawRoundedRect(badge, 9.5, 9.5)
-
+        label = str(self.persona.get('privacy_text') or '隐私保护 · 白龙已闭眼')
         f = QFont('PingFang SC')
         f.setPixelSize(9)
         f.setWeight(QFont.Weight.DemiBold)
         painter.setFont(f)
+        tw = QFontMetricsF(f).horizontalAdvance(label)
+        badge_w = max(108.0, min(146.0, tw + 18.0))
+        badge = QRectF(
+            self.deck.KB_LOCAL_CX - badge_w * 0.5,
+            (self.deck.KB_TOP_Y + self.deck.KB_BOT_Y) * 0.5 - 9.5,
+            badge_w,
+            19.0,
+        )
+        painter.setBrush(QColor('#fcfbfe'))
+        painter.setPen(QPen(QColor(LINEART_HEX), 1.4))
+        painter.drawRoundedRect(badge, 9.5, 9.5)
+
         painter.setPen(QColor(LINEART_HEX))
-        painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, '隐私保护 · 白龙已闭眼')
+        painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, label)
         painter.restore()
 
     def _draw_key_bubbles(self, painter: QPainter, now: float) -> None:
@@ -2410,9 +2610,43 @@ class TypingCompanionRenderer:
         painter.drawEllipse(QPointF(-s * 0.34, -s * 0.34), s * 0.18, s * 0.13)
         painter.restore()
 
+    def _draw_comic_word_particle(self, painter: QPainter, x: float, y: float, text: str, fill_hex: str, life: float, rot: float) -> None:
+        scale = 0.85 + (1.0 - max(0.0, min(1.0, life))) * 0.25
+        f = QFont('PingFang SC')
+        f.setPixelSize(13)
+        f.setWeight(QFont.Weight.Black)
+        painter.save()
+        painter.translate(x, y)
+        painter.rotate(rot)
+        painter.scale(scale, scale)
+        painter.setFont(f)
+        for ox, oy in ((-1.1, 0.0), (1.1, 0.0), (0.0, -1.1), (0.0, 1.1), (-0.8, -0.8), (0.8, 0.8)):
+            painter.setPen(QColor(LINEART_HEX))
+            painter.drawText(QPointF(ox, oy), text)
+        painter.setPen(QColor(fill_hex))
+        painter.drawText(QPointF(0.0, 0.0), text)
+        painter.restore()
+
+    def _draw_tear_drop(self, painter: QPainter, x: float, y: float) -> None:
+        path = QPainterPath()
+        path.moveTo(0.0, -4.5)
+        path.cubicTo(3.2, -0.5, 3.6, 3.8, 0.0, 4.4)
+        path.cubicTo(-3.6, 3.8, -3.2, -0.5, 0.0, -4.5)
+        path.closeSubpath()
+        painter.save()
+        painter.translate(x, y)
+        painter.setBrush(QColor('#8ce0ff'))
+        painter.setPen(QPen(QColor(LINEART_HEX), 1.15))
+        painter.drawPath(path)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(255, 255, 255, 220))
+        painter.drawEllipse(QPointF(-1.0, 0.6), 0.9, 1.4)
+        painter.restore()
+
     def _draw_particles(self, painter: QPainter) -> None:
         if not self.particles:
             return
+        p_cfg = self.persona.get('particles') if isinstance(self.persona, dict) else {}
         f = QFont('PingFang SC')
         f.setPixelSize(10)
         f.setWeight(QFont.Weight.Bold)
@@ -2425,6 +2659,15 @@ class TypingCompanionRenderer:
                 painter.drawText(QPointF(pt.x, pt.y), 'Zzz')
             elif pt.kind == 'heart':
                 self._draw_anime_heart(painter, pt.x, pt.y, size=5.6)
+            elif pt.kind == 'hiss':
+                self._draw_comic_word_particle(painter, pt.x, pt.y, str(p_cfg.get('hiss_text') or '哈!'), '#ff5d8f', pt.life, -10.0)
+            elif pt.kind == 'meow':
+                self._draw_comic_word_particle(painter, pt.x, pt.y, str(p_cfg.get('meow_text') or '喵~'), '#f798bc', pt.life, 8.0)
+            elif pt.kind == 'note':
+                painter.setPen(QColor('#8d6fe8'))
+                painter.drawText(QPointF(pt.x, pt.y), str(p_cfg.get('purr_symbol') or '♪'))
+            elif pt.kind == 'tear':
+                self._draw_tear_drop(painter, pt.x, pt.y)
             elif pt.kind == 'dust':
                 r_dust = 5.4 + (1.0 - pt.life) * 4.6
                 painter.setPen(QPen(QColor(134, 120, 166, int(130 * max(0.0, pt.life))), 1.0))
@@ -2432,5 +2675,5 @@ class TypingCompanionRenderer:
                 painter.drawEllipse(QPointF(pt.x, pt.y), r_dust, r_dust * 0.68)
             else:
                 painter.setPen(QColor('#9c7fe6'))
-                painter.drawText(QPointF(pt.x, pt.y), '✦')
+                painter.drawText(QPointF(pt.x, pt.y), str(p_cfg.get('spark_symbol') or '✦'))
             painter.restore()

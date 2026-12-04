@@ -7,7 +7,12 @@ import time
 from pathlib import Path
 
 from version import VERSION
-from typing_companion.skins import BUILTIN_SKIN_ID, DEFAULT_TRIGGER_EXPRESSIONS, normalize_trigger_expressions
+from typing_companion.skins import (
+    BUILTIN_SKIN_ID,
+    DEFAULT_TRIGGER_EXPRESSIONS,
+    normalize_trigger_expressions,
+    normalize_trigger_overrides,
+)
 DEFAULTS=dict(schema=2,scale=1.0,playback_speed=1.0,action_gap=2.0,
     random_interval=25.0,move_speed=55.0,move_range=1.0,wander_range_revision=1,wander_horizontal_only=True,wander_home=None,drag_physics=True,
     on_top=True,video_fullscreen_yield=True,no_move=False,mouse_through=False,wandering=True,random_actions=True,
@@ -19,7 +24,7 @@ DEFAULTS=dict(schema=2,scale=1.0,playback_speed=1.0,action_gap=2.0,
     linkage_provider='codex',antigravity_quota_bucket='gemini',
     typing_companion=True,tc_key_bubbles=True,tc_privacy_guard=True,tc_codex_autotype=True,
     tc_mouse_mirror=True,tc_edge_snap_lr=True,tc_edge_snap_tb=False,
-    tc_skin=BUILTIN_SKIN_ID,tc_trigger_expressions=dict(DEFAULT_TRIGGER_EXPRESSIONS))
+    tc_skin=BUILTIN_SKIN_ID,tc_trigger_expressions=dict(DEFAULT_TRIGGER_EXPRESSIONS),tc_trigger_overrides={})
 
 def atomic_json(path,value):
     path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
@@ -77,6 +82,13 @@ def normalized(raw):
     skin_val=out.get('tc_skin')
     out['tc_skin']=(str(skin_val).strip()[:64] or BUILTIN_SKIN_ID) if isinstance(skin_val,str) else BUILTIN_SKIN_ID
     out['tc_trigger_expressions']=normalize_trigger_expressions(out.get('tc_trigger_expressions'))
+    if isinstance(raw,dict) and 'tc_trigger_overrides' in raw:
+        out['tc_trigger_overrides']=normalize_trigger_overrides(raw.get('tc_trigger_overrides'))
+    else:
+        out['tc_trigger_overrides']={
+            k:v for k,v in out['tc_trigger_expressions'].items()
+            if v!=DEFAULT_TRIGGER_EXPRESSIONS.get(k)
+        }
     out['schema']=2
     return out
 

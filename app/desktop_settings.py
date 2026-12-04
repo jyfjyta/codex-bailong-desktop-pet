@@ -80,6 +80,148 @@ class AgyInstallJob(QThread):
         except Exception as error:
             self.done.emit(False,None,f'安装过程发生异常：{error}',None)
 
+
+class AgyBrowserLoginDialog(QDialog):
+    """Friendly GUI dialog for Google OAuth login via background `agy` (no raw cmd/Terminal window)."""
+    _sig_url=Signal(str)
+    _sig_status=Signal(str)
+    _sig_done=Signal(bool,str,object)
+    completed=Signal(bool,str,object)
+
+    def __init__(self,cli,parent=None):
+        super().__init__(parent)
+        self.cli=cli
+        self._url=''
+        self._finished=False
+        self._session=None
+        self.setWindowTitle('Antigravity 浏览器登录')
+        self.setModal(False)
+        self.resize(470,310)
+        self.setStyleSheet(editor_stylesheet(FONT_CSS)+f'QPushButton{{border:0;border-radius:7px;padding:6px 12px;}}')
+        root=QVBoxLayout(self);root.setContentsMargins(16,14,16,14);root.setSpacing(10)
+
+        title=QLabel('使用浏览器一键登录 Google 账号')
+        title.setStyleSheet(f'font-size:15px;font-weight:600;color:{INK};')
+        root.addWidget(title)
+
+        intro=QLabel('无需操作命令行窗口：点击后会自动在浏览器打开 Google 官方授权页面，完成登录即可自动同步剩余额度。')
+        intro.setWordWrap(True);intro.setStyleSheet(f'font-size:12px;color:{MUTED};')
+        root.addWidget(intro)
+
+        self.status_label=QLabel('正在启动后台授权引导，请稍候…')
+        self.status_label.setWordWrap(True)
+        self.status_label.setStyleSheet(f'background:{SURFACE};border:1px solid {BORDER};border-radius:8px;padding:8px 10px;font-size:12px;color:{INK};')
+        root.addWidget(self.status_label)
+
+        step1_row=QHBoxLayout();step1_row.setSpacing(8)
+        self.open_browser_btn=QPushButton('在浏览器打开登录页')
+        self.open_browser_btn.setProperty('role','primary')
+        self.open_browser_btn.setEnabled(False)
+        self.open_browser_btn.clicked.connect(self._open_url)
+        step1_row.addWidget(self.open_browser_btn,1)
+        self.copy_url_btn=QPushButton('复制登录链接')
+        self.copy_url_btn.setEnabled(False)
+        self.copy_url_btn.clicked.connect(self._copy_url)
+        step1_row.addWidget(self.copy_url_btn)
+        root.addLayout(step1_row)
+
+        step2_hint=QLabel('如果浏览器授权后页面显示了一串授权码（未自动跳回），请粘贴到下方提交；若已自动完成登录，本窗口会自动关闭：')
+        step2_hint.setWordWrap(True);step2_hint.setStyleSheet(f'font-size:11px;color:{MUTED};')
+        root.addWidget(step2_hint)
+
+        code_row=QHBoxLayout();code_row.setSpacing(8)
+        self.code_input=QLineEdit()
+        self.code_input.setPlaceholderText('可选：粘贴浏览器页面显示的授权码…')
+        self.code_input.returnPressed.connect(self._submit_code)
+        code_row.addWidget(self.code_input,1)
+        self.submit_code_btn=QPushButton('提交授权码')
+        self.submit_code_btn.clicked.connect(self._submit_code)
+        code_row.addWidget(self.submit_code_btn)
+        root.addLayout(code_row)
+
+        footer=QHBoxLayout();footer.setSpacing(8)
+        self.terminal_fallback_btn=QPushButton('高级：打开终端手动登录')
+        self.terminal_fallback_btn.clicked.connect(self._open_terminal_fallback)
+        footer.addWidget(self.terminal_fallback_btn)
+        footer.addStretch(1)
+        self.cancel_btn=QPushButton('取消')
+        self.cancel_btn.clicked.connect(self.reject)
+        footer.addWidget(self.cancel_btn)
+        root.addLayout(footer)
+
+        self._sig_url.connect(self._on_url)
+        self._sig_status.connect(self._on_status)
+        self._sig_done.connect(self._on_done)
+
+    def start_login(self):
+        from antigravity_adapter import AgyLoginSession
+        self._session=AgyLoginSession(cli=self.cli)
+        self._session.start(
+            on_url=lambda u:self._sig_url.emit(str(u)),
+            on_status=lambda m:self._sig_status.emit(str(m)),
+            on_done=lambda ok,msg,snap:self._sig_done.emit(bool(ok),str(msg),snap),
+        )
+
+    def _on_url(self,url):
+        self._url=url
+        self.open_browser_btn.setEnabled(bool(url))
+        self.copy_url_btn.setEnabled(bool(url))
+
+    def _on_status(self,msg):
+        if not self._finished:
+            self.status_label.setText(msg)
+
+    def _open_url(self):
+        if self._url:
+            QDesktopServices.openUrl(QUrl(self._url))
+            self.status_label.setText('已再次在浏览器打开 Google 授权页，请完成登录授权…')
+
+    def _copy_url(self):
+        if self._url:
+            QApplication.clipboard().setText(self._url)
+            self.status_label.setText('已复制登录链接，可粘贴到任意浏览器中打开完成登录。')
+
+    def _submit_code(self):
+        code=self.code_input.text().strip()
+        if not code:
+            self.status_label.setText('请先粘贴浏览器页面显示的授权码。')
+            return
+        if self._session is not None and self._session.submit_code(code):
+            self.submit_code_btn.setEnabled(False)
+            self.status_label.setText('已提交授权码，正在验证登录并同步账户剩余额度…')
+        else:
+            self.status_label.setText('授权引导尚未就绪，请稍候再试或点击上方“在浏览器打开登录页”。')
+
+    def _open_terminal_fallback(self):
+        from antigravity_adapter import launch_agy_login_terminal
+        self._stop_session()
+        launched=launch_agy_login_terminal(self.cli)
+        self.status_label.setText('已打开系统终端运行 agy，请在终端完成登录后点击“刷新剩余额度”。' if launched else '未能打开系统终端，请手动在终端运行 agy 完成登录。')
+
+    def _on_done(self,ok,msg,snap):
+        if self._finished:return
+        self._finished=True
+        self.status_label.setText(msg)
+        self.completed.emit(ok,msg,snap)
+        if ok:
+            self.accept()
+        else:
+            self.submit_code_btn.setEnabled(True)
+
+    def _stop_session(self):
+        sess=self._session
+        self._session=None
+        if sess is not None:
+            sess.stop()
+
+    def reject(self):
+        self._stop_session()
+        super().reject()
+
+    def closeEvent(self,event):
+        self._stop_session()
+        super().closeEvent(event)
+
 class LibraryJob(QThread):
     result=Signal(object);failed=Signal(str)
     def __init__(self,source,destination=None,parent=None):super().__init__(parent);self.source=source;self.destination=destination
@@ -109,7 +251,7 @@ class PathsJob(QThread):
 
 class SettingsDialog(QDialog):
     def __init__(self,pet,embedded=False,lazy=False):
-        super().__init__(pet,Qt.WindowType.Widget if embedded else Qt.WindowType.Dialog);self.pet=pet;self.embedded=embedded;self.fields={};self.job=None;self.connection_job=None;self.ag_install_job=None;self._ag_installing=False
+        super().__init__(pet,Qt.WindowType.Widget if embedded else Qt.WindowType.Dialog);self.pet=pet;self.embedded=embedded;self.fields={};self.job=None;self.connection_job=None;self.ag_install_job=None;self._ag_installing=False;self._ag_login_dialog=None
         self.field_tabs={};self.field_titles={};self.factors={};self._writing_widgets=True;self.draft=None;self.path_job=None
         if embedded:self.setWindowFlags(Qt.WindowType.Widget)
         self.setWindowTitle('白龙桌宠设置');self.resize(590,680)
@@ -239,9 +381,10 @@ class SettingsDialog(QDialog):
             combo=QComboBox();combo.setObjectName('tc_trigger_'+key);combo.setAccessibleName(title)
             for code,label in (CLICK_EXPRESSION_CHOICES if allow_random else EXPRESSION_CHOICES):
                 combo.addItem(label,code)
-            combo.currentIndexChanged.connect(lambda *args:self.edited('tc_trigger_expressions'))
+            combo.currentIndexChanged.connect(lambda *args,trig_key=key:self._on_tc_trigger_edited(trig_key))
             self.tc_trigger_combos[key]=combo;typing.addRow(title,combo)
         self.field_tabs['tc_trigger_expressions']=2;self.field_titles['tc_trigger_expressions']='触发条件表情'
+        self.field_tabs['tc_trigger_overrides']=2;self.field_titles['tc_trigger_overrides']='自定义触发覆盖'
         preview_row=QWidget();preview_grid=QGridLayout(preview_row);preview_grid.setContentsMargins(0,0,0,0);preview_grid.setSpacing(4)
         for idx,(label,code) in enumerate([('开心','happy'),('眨眼','wink'),('生气','angry'),('委屈','flustered'),('偷笑','smug'),('星星眼','starry'),('打盹','sleepy'),('恢复自动','auto')]):
             btn=QPushButton(label);btn.setObjectName('tc_preview_'+code);btn.clicked.connect(lambda checked=False,c=code:self.preview_typing_expression(c));preview_grid.addWidget(btn,idx//4,idx%4)
@@ -268,7 +411,7 @@ class SettingsDialog(QDialog):
 
         self.ag_section_widget=QWidget();ag_form=QFormLayout(self.ag_section_widget)
         ag_form.setContentsMargins(0,0,0,0);ag_form.setVerticalSpacing(5);ag_form.setHorizontalSpacing(12)
-        self.section(ag_form,'Antigravity 桌面端联动','通过官方本机日志、Hooks 与官方 agy CLI statusLine 只读联动：状态、Token 与账户剩余% 均与桌面端同步，不发对话不扣额度。')
+        self.section(ag_form,'Antigravity 桌面端联动','通过官方本机日志、Hooks 与官方 agy CLI 只读联动：状态、Token 与账户剩余% 均与桌面端同步，不发对话不扣额度。')
         self.ag_bucket_switch=SlidingSegments([('Gemini 模型','gemini'),('Claude 与 GPT','3p')],compact=True)
         self.ag_bucket_switch.setObjectName('ag_quota_bucket_switch')
         self.ag_bucket_switch.setAccessibleName('选择卡片优先显示的 Antigravity 额度模型组')
@@ -498,12 +641,7 @@ class SettingsDialog(QDialog):
             elif isinstance(widget,QLineEdit):widget.setText(settings.get(key,DEFAULTS[key]))
             else:widget.setValue(settings.get(key,DEFAULTS[key])*self.factors.get(key,1))
         if hasattr(self,'tc_trigger_combos'):
-            trig=settings.get('tc_trigger_expressions',DEFAULTS['tc_trigger_expressions'])
-            if not isinstance(trig,dict):trig=DEFAULTS['tc_trigger_expressions']
-            for k,combo in self.tc_trigger_combos.items():
-                val=trig.get(k,DEFAULTS['tc_trigger_expressions'].get(k,'none'))
-                idx=combo.findData(val)
-                combo.setCurrentIndex(idx if idx>=0 else 0)
+            self._sync_tc_trigger_combos(settings.get('tc_skin',DEFAULTS['tc_skin']),settings.get('tc_trigger_overrides'))
         if hasattr(self,'lines'):
             lines='\n'.join(settings.get('talk_lines',DEFAULTS['talk_lines']))
             current=[line.strip() for line in self.lines.toPlainText().splitlines() if line.strip()]
@@ -573,8 +711,37 @@ class SettingsDialog(QDialog):
         if btn is None or not hasattr(self,'tc_skin_combo'):return
         sid=self.tc_skin_combo.currentData()
         btn.setEnabled(bool(sid) and not self._tc_skin_builtin_map().get(sid,True))
+    def _sync_tc_trigger_combos(self,skin_id=None,overrides=None):
+        if not hasattr(self,'tc_trigger_combos'):return
+        from typing_companion.skins import effective_trigger_expressions,resolve_skin
+        sid=skin_id or (self.tc_skin_combo.currentData() if hasattr(self,'tc_skin_combo') else DEFAULTS['tc_skin'])
+        skin=resolve_skin(sid)
+        persona=skin.get('meta',{}).get('persona')
+        if overrides is None:
+            overrides=self.draft.values.get('tc_trigger_overrides',{}) if self.draft is not None else self.pet.settings.get('tc_trigger_overrides',{})
+        eff=effective_trigger_expressions(persona,overrides)
+        prev_writing=self._writing_widgets
+        self._writing_widgets=True
+        try:
+            for k,combo in self.tc_trigger_combos.items():
+                val=eff.get(k,DEFAULTS['tc_trigger_expressions'].get(k,'none'))
+                idx=combo.findData(val)
+                combo.setCurrentIndex(idx if idx>=0 else 0)
+        finally:
+            self._writing_widgets=prev_writing
+    def _on_tc_trigger_edited(self,trig_key):
+        if self._writing_widgets or self.draft is None:return
+        combo=self.tc_trigger_combos.get(trig_key)
+        if combo is None:return
+        val=combo.currentData() or DEFAULTS['tc_trigger_expressions'][trig_key]
+        overrides=dict(self.draft.values.get('tc_trigger_overrides') or {})
+        overrides[trig_key]=val
+        self.draft.set('tc_trigger_overrides',overrides)
+        self.edited('tc_trigger_expressions')
     def _on_tc_skin_changed(self):
         self._sync_remove_tc_skin_btn()
+        if not self._writing_widgets:
+            self._sync_tc_trigger_combos()
         self.edited('tc_skin')
     def refresh_typing_skins(self,target_skin=None):
         if not hasattr(self,'tc_skin_combo'):return
@@ -804,7 +971,9 @@ class SettingsDialog(QDialog):
     def _sync_ag_health_panel(self,snapshot):
         if not hasattr(self,'ag_health_panel'):return
         self.ag_health_panel.set_snapshot(snapshot)
-        q_state=(snapshot or {}).get('capabilities',{}).get('quota',{}).get('state','unknown')
+        q_info=(snapshot or {}).get('capabilities',{}).get('quota',{})
+        q_state=q_info.get('state','unknown')
+        q_code=q_info.get('code','')
         if self._ag_installing:
             self.ag_health_panel.set_card_action('quota','正在安装官方 agy CLI，请稍等…')
         elif q_state!='available':
@@ -812,22 +981,69 @@ class SettingsDialog(QDialog):
                 from antigravity_adapter import find_agy_cli
                 cli=find_agy_cli()
             except Exception:cli=None
-            self.ag_health_panel.set_card_action('quota','点击打开 agy 完成首次登录 ↗' if cli is not None else '点击一键安装官方 agy CLI ↗')
+            if cli is None:
+                cta='点击一键安装官方 agy CLI ↗'
+            elif q_code in ('network','timeout'):
+                cta='网络或代理暂不可达 · 点击重新刷新额度 ↻'
+            elif q_code=='ag_cli_error':
+                cta='点击重新刷新额度（或浏览器重新登录） ↻'
+            else:
+                cta='点击打开浏览器一键登录 Google 账号 ↗'
+            self.ag_health_panel.set_card_action('quota',cta)
         else:
             self.ag_health_panel.set_card_action('quota',None)
     def _on_ag_health_card_clicked(self,key):
         if key=='quota':self.install_or_login_agy_cli()
+    def open_ag_browser_login(self,cli=None):
+        from antigravity_adapter import find_agy_cli
+        target=cli or find_agy_cli()
+        if target is None:
+            self.status.setText('未检测到官方 agy CLI，请先安装。')
+            return
+        if self._ag_login_dialog is not None:
+            try:
+                if self._ag_login_dialog.isVisible():
+                    self._ag_login_dialog.raise_()
+                    self._ag_login_dialog.activateWindow()
+                    return
+            except RuntimeError:
+                self._ag_login_dialog=None
+        dlg=AgyBrowserLoginDialog(target,parent=self)
+        dlg.completed.connect(self._on_ag_browser_login_done)
+        dlg.finished.connect(lambda *_:setattr(self,'_ag_login_dialog',None))
+        self._ag_login_dialog=dlg
+        dlg.show()
+        dlg.start_login()
+        msg='已开启浏览器一键登录引导，请在浏览器中完成 Google 账号授权（无需操作命令行）。'
+        self.status.setText(msg)
+        if hasattr(self,'ag_connection_text'):self.ag_connection_text.setPlainText(msg)
+    def _on_ag_browser_login_done(self,ok,message,snapshot):
+        self.status.setText(message)
+        if hasattr(self,'ag_connection_text'):
+            self.ag_connection_text.setPlainText(message)
+        if ok:
+            from antigravity_adapter import _parse_statusline_windows
+            bucket=self.pet.settings.get('antigravity_quota_bucket','gemini')
+            windows=_parse_statusline_windows(snapshot,bucket=bucket) if isinstance(snapshot,dict) else []
+            if windows and self.pet.linkage_provider()=='antigravity':
+                self.pet.ag_quota_ready(windows,'agy CLI','ok')
+            else:
+                self.pet.refresh_quota(force=True)
+            self.check_ag_connection()
     def install_or_login_agy_cli(self):
         if self._ag_installing or (self.ag_install_job and self.ag_install_job.isRunning()):
             self.status.setText('正在后台安装官方 agy CLI，请稍等…');return
-        from antigravity_adapter import find_agy_cli,install_agy_cli_display,launch_agy_login_terminal
+        from antigravity_adapter import find_agy_cli,install_agy_cli_display
         cli=find_agy_cli()
+        q_code=self.pet.connection_health.records.get('quota',{}).get('code','') if hasattr(self.pet,'connection_health') else ''
         if cli is not None:
-            launched=launch_agy_login_terminal(cli)
-            msg=('已打开终端运行官方 agy CLI，请按提示完成首次 Google 登录，完成后回到此处点击“刷新剩余额度”即可显示实时百分比。'
-                 if launched else f'已检测到官方 agy CLI（{cli}），请打开终端运行 agy 完成首次登录，完成后点击“刷新剩余额度”。')
-            self.status.setText(msg)
-            if hasattr(self,'ag_connection_text'):self.ag_connection_text.setPlainText(msg)
+            if q_code in ('network','timeout'):
+                self.pet.refresh_quota(force=True)
+                msg='正在重新刷新 Antigravity 剩余额度，请确认网络或系统代理连接正常…'
+                self.status.setText(msg)
+                if hasattr(self,'ag_connection_text'):self.ag_connection_text.setPlainText(msg)
+                return
+            self.open_ag_browser_login(cli)
             return
         cmd_text=install_agy_cli_display()
         reply=QMessageBox.question(
@@ -848,7 +1064,6 @@ class SettingsDialog(QDialog):
         self.ag_install_job.start()
     def _on_ag_install_done(self,ok,cli_path,message,quota_result):
         self._ag_installing=False
-        from antigravity_adapter import launch_agy_login_terminal
         if ok:
             windows,source,code=quota_result if isinstance(quota_result,tuple) and len(quota_result)==3 else ([],None,None)
             known=any(isinstance(w.get('remaining'),(int,float)) for w in (windows or []))
@@ -860,12 +1075,10 @@ class SettingsDialog(QDialog):
                     self.ag_connection_text.setPlainText(message+'\n已成功读取实时账户剩余额度，状态已恢复正常！')
                 self.check_ag_connection()
                 return
-            launched=launch_agy_login_terminal(cli_path)
-            tip=('已自动打开终端运行 agy，请按提示完成首次 Google 登录，完成后回到此处点击“刷新剩余额度”即可显示实时百分比。'
-                 if launched else f'请打开终端运行 {cli_path or "agy"} 完成首次 Google 登录，完成后点击“刷新剩余额度”。')
-            self.status.setText('官方 agy CLI 安装成功！请在终端完成首次登录。')
+            self.status.setText('官方 agy CLI 安装成功！已开启浏览器一键登录引导。')
             if hasattr(self,'ag_connection_text'):
-                self.ag_connection_text.setPlainText(message+'\n'+tip)
+                self.ag_connection_text.setPlainText(message+'\n请在弹出的浏览器页面完成 Google 账号登录（无需操作命令行），完成后自动同步剩余额度。')
+            self.open_ag_browser_login(cli_path)
         else:
             self.status.setText('官方 agy CLI 安装未完成，请查看下方详情。')
             if hasattr(self,'ag_connection_text'):
@@ -882,7 +1095,7 @@ class SettingsDialog(QDialog):
         from desktop_core import atomic_json
         self.pet.update_connection_health(report.get('capabilities',{}))
         if report.get('quota_read') and report.get('quota_windows') and self.pet.linkage_provider()=='antigravity':
-            self.pet.ag_quota_ready(report['quota_windows'],'agy CLI','ok')
+            self.pet.ag_quota_ready(report['quota_windows'],report.get('quota_source') or 'agy CLI','ok')
         path=STATE_DIR/'antigravity-connection-check.json'
         try:atomic_json(path,report);note='\n\n报告已保存：'+str(path)
         except OSError:note='\n\n报告文件保存失败；检测结果仍可查看。'

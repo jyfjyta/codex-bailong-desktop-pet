@@ -105,23 +105,159 @@ _BODY_SPRITE_NAMES = frozenset(n for n in SKIN_SPRITE_NAMES if n.startswith('bon
 _EYE_SPLIT_NAMES = frozenset({'bongo_sclera', 'bongo_irises', 'bongo_eye_frame', 'bongo_collar_front'})
 _ALLOWED_EXPR_CODES = frozenset(code for code, _ in EXPRESSION_CHOICES)
 _ALLOWED_CLICK_CODES = frozenset(code for code, _ in CLICK_EXPRESSION_CHOICES)
+_ALLOWED_PERSONA_STYLES = frozenset({'default', 'tsundere_cat'})
+_PERSONA_LINE_KEYS: tuple[str, ...] = (
+    'click',
+    'poke_hiss',
+    'ear_touch',
+    'head_tsundere',
+    'head_purr',
+    'chin_scratch',
+    'drag_lifted',
+    'backspace_spam',
+    'ai_complete',
+    'ai_error',
+    'idle_talk',
+)
+_DEFAULT_PARTICLES: dict[str, str] = {
+    'meow_text': '喵~',
+    'hiss_text': '哈!',
+    'purr_symbol': '♪',
+    'spark_symbol': '✦',
+    'tear_symbol': '💧',
+}
+_SAFE_SOUND_RE = re.compile(r'^[0-9A-Za-z._\-]{1,64}\.wav$', re.IGNORECASE)
 _GEOM_KEYS = ('body_size', 'eye_center_norm', 'shoulder_l_norm', 'shoulder_r_norm', 'paw_l', 'paw_r')
 _SLUG_RE = re.compile(r'[^0-9A-Za-z._\-\u4e00-\u9fff]+')
+
+
+def normalize_trigger_overrides(raw: object) -> dict[str, str]:
+    """Return a validated sparse dict containing only explicit trigger overrides."""
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, str] = {}
+    for key, _, _, allow_random in TRIGGER_SPECS:
+        val = raw.get(key)
+        allowed = _ALLOWED_CLICK_CODES if allow_random else _ALLOWED_EXPR_CODES
+        if isinstance(val, str) and val in allowed:
+            out[key] = val
+    return out
 
 
 def normalize_trigger_expressions(raw: object) -> dict[str, str]:
     """Return a validated trigger-to-expression mapping merged with defaults."""
     out = dict(DEFAULT_TRIGGER_EXPRESSIONS)
-    if not isinstance(raw, dict):
-        return out
-    for key, _, default, allow_random in TRIGGER_SPECS:
-        val = raw.get(key)
-        allowed = _ALLOWED_CLICK_CODES if allow_random else _ALLOWED_EXPR_CODES
-        if isinstance(val, str) and val in allowed:
-            out[key] = val
-        else:
-            out[key] = default
+    out.update(normalize_trigger_overrides(raw))
     return out
+
+
+def normalize_skin_persona(raw: object, skin_id: str = BUILTIN_SKIN_ID) -> dict:
+    """Normalize optional skin.json persona metadata into a safe, bounded dict."""
+    sid = str(skin_id or BUILTIN_SKIN_ID).strip() or BUILTIN_SKIN_ID
+    default_privacy = '隐私保护 · 白龙已闭眼' if sid == BUILTIN_SKIN_ID else '隐私保护 · 已闭眼遮挡'
+    data = raw if isinstance(raw, dict) else {}
+
+    raw_style = data.get('style')
+    style = raw_style if isinstance(raw_style, str) and raw_style in _ALLOWED_PERSONA_STYLES else 'default'
+
+    raw_name = data.get('display_name')
+    display_name = str(raw_name).strip()[:24] if isinstance(raw_name, str) and raw_name.strip() else (
+        '白龙' if sid == BUILTIN_SKIN_ID else ''
+    )
+
+    raw_priv = data.get('privacy_text')
+    privacy_text = str(raw_priv).strip()[:24] if isinstance(raw_priv, str) and raw_priv.strip() else default_privacy
+
+    raw_sound = data.get('click_sound')
+    click_sound = ''
+    if isinstance(raw_sound, str):
+        cand = raw_sound.strip()
+        if cand and '/' not in cand and '\\' not in cand and '..' not in cand and _SAFE_SOUND_RE.match(cand):
+            click_sound = cand
+
+    default_triggers = normalize_trigger_overrides(data.get('default_triggers'))
+
+    ear_zones: list[dict[str, float]] = []
+    if isinstance(data.get('ear_zones'), list):
+        for entry in data['ear_zones']:
+            if len(ear_zones) >= 4 or not isinstance(entry, dict):
+                continue
+            try:
+                cx = float(entry['cx'])
+                cy = float(entry['cy'])
+                r = float(entry['r'])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if 0.0 <= cx <= 1.0 and 0.0 <= cy <= 1.0 and 0.02 <= r <= 0.25:
+                ear_zones.append({'cx': cx, 'cy': cy, 'r': r})
+
+    particles = dict(_DEFAULT_PARTICLES)
+    if isinstance(data.get('particles'), dict):
+        for k, default_val in _DEFAULT_PARTICLES.items():
+            v = data['particles'].get(k)
+            if isinstance(v, str) and v.strip():
+                particles[k] = v.strip()[:8]
+            else:
+                particles[k] = default_val
+
+    lines: dict[str, list[str]] = {}
+    if isinstance(data.get('lines'), dict):
+        for key in _PERSONA_LINE_KEYS:
+            raw_list = data['lines'].get(key)
+            if not isinstance(raw_list, list):
+                continue
+            cleaned: list[str] = []
+            for item in raw_list:
+                if len(cleaned) >= 40:
+                    break
+                if isinstance(item, str):
+                    txt = item.strip()[:80]
+                    if txt:
+                        cleaned.append(txt)
+            if cleaned:
+                lines[key] = cleaned
+
+    return {
+        'style': style,
+        'display_name': display_name,
+        'privacy_text': privacy_text,
+        'click_sound': click_sound,
+        'default_triggers': default_triggers,
+        'ear_zones': ear_zones,
+        'particles': particles,
+        'lines': lines,
+    }
+
+
+def effective_trigger_expressions(persona: dict | None, overrides: dict | None = None) -> dict[str, str]:
+    """Resolve active trigger map: global defaults <- skin persona defaults <- user explicit overrides."""
+    out = dict(DEFAULT_TRIGGER_EXPRESSIONS)
+    if isinstance(persona, dict):
+        out.update(normalize_trigger_overrides(persona.get('default_triggers')))
+    out.update(normalize_trigger_overrides(overrides))
+    return out
+
+
+def resolve_skin_sound(skin_dir: Path | None, persona: dict | None) -> Path | None:
+    """Safely resolve a single-segment click_sound WAV inside skin_dir, or None."""
+    if skin_dir is None or not isinstance(persona, dict):
+        return None
+    raw_sound = persona.get('click_sound')
+    if not isinstance(raw_sound, str):
+        return None
+    cand = raw_sound.strip()
+    if not cand or '/' in cand or '\\' in cand or '..' in cand or not _SAFE_SOUND_RE.match(cand):
+        return None
+    base = Path(skin_dir).resolve()
+    target = (base / cand)
+    try:
+        if target.is_symlink() or not target.is_file():
+            return None
+        if target.resolve().parent != base:
+            return None
+    except OSError:
+        return None
+    return target
 
 
 def builtin_assets_dir() -> Path:
@@ -221,7 +357,9 @@ def ensure_skins_guide(root: Path | None = None) -> Path:
 def list_skins(state_dir: Path | None = None) -> list[dict]:
     """List built-in skins (Bailong, Star Cat, etc.) plus any valid custom skins under typing-skins/."""
     builtin_dir = builtin_assets_dir()
-    builtin_meta = _extract_geom_meta(_read_skin_meta(builtin_dir))
+    builtin_raw = _read_skin_meta(builtin_dir)
+    builtin_meta = _extract_geom_meta(builtin_raw)
+    builtin_meta['persona'] = normalize_skin_persona(builtin_raw.get('persona'), skin_id=BUILTIN_SKIN_ID)
     entries: list[dict] = [
         {
             'id': BUILTIN_SKIN_ID,
@@ -251,6 +389,8 @@ def list_skins(state_dir: Path | None = None) -> list[dict]:
                 continue
             raw_meta = _read_skin_meta(folder)
             seen_ids.add(skin_id)
+            skin_meta = _extract_geom_meta(raw_meta)
+            skin_meta['persona'] = normalize_skin_persona(raw_meta.get('persona'), skin_id=skin_id)
             entries.append(
                 {
                     'id': skin_id,
@@ -259,7 +399,7 @@ def list_skins(state_dir: Path | None = None) -> list[dict]:
                     'description': str(raw_meta.get('description') or '')[:160],
                     'builtin': True,
                     'dir': folder,
-                    'meta': _extract_geom_meta(raw_meta),
+                    'meta': skin_meta,
                 }
             )
 
@@ -282,6 +422,8 @@ def list_skins(state_dir: Path | None = None) -> list[dict]:
         if not has_sprite and not raw_meta:
             continue
         seen_ids.add(skin_id)
+        skin_meta = _extract_geom_meta(raw_meta)
+        skin_meta['persona'] = normalize_skin_persona(raw_meta.get('persona'), skin_id=skin_id)
         entries.append(
             {
                 'id': skin_id,
@@ -290,7 +432,7 @@ def list_skins(state_dir: Path | None = None) -> list[dict]:
                 'description': str(raw_meta.get('description') or '')[:160],
                 'builtin': False,
                 'dir': folder,
-                'meta': _extract_geom_meta(raw_meta),
+                'meta': skin_meta,
             }
         )
     return entries
@@ -639,6 +781,12 @@ def import_skin(source: str | Path, state_dir: Path | None = None) -> dict:
                     _prepare_custom_image(sp, stage / f'{name}.png', name)
         skin_meta = dict(meta) if isinstance(meta, dict) else {}
         skin_meta.setdefault('name', skin_name)
+        if 'persona' in skin_meta:
+            norm_persona = normalize_skin_persona(skin_meta.get('persona'), skin_id=slug)
+            skin_meta['persona'] = norm_persona
+            src_snd = resolve_skin_sound(src, norm_persona)
+            if src_snd is not None:
+                shutil.copy2(src_snd, stage / src_snd.name)
         (stage / 'skin.json').write_text(json.dumps(skin_meta, ensure_ascii=False, indent=2), encoding='utf-8')
         meta_file = src / 'meta.json'
         if meta_file.is_file() and not meta_file.is_symlink():
@@ -673,12 +821,16 @@ __all__ = [
     'STYLE_PROMPT_TEMPLATE',
     'TRIGGER_SPECS',
     'builtin_assets_dir',
+    'effective_trigger_expressions',
     'ensure_skins_guide',
     'import_skin',
     'import_skin_image',
     'list_skins',
+    'normalize_skin_persona',
     'normalize_trigger_expressions',
+    'normalize_trigger_overrides',
     'remove_skin',
     'resolve_skin',
+    'resolve_skin_sound',
     'skins_dir',
 ]
