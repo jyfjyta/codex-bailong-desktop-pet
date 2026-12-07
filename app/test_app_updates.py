@@ -196,20 +196,32 @@ class ControllerTests(unittest.TestCase):
             self.assertEqual((staged_exe.parent/'_internal'/'runtime.dll').read_bytes(),b'DLL-DATA')
 
     def test_macos_ca_bundle_proxy_merge_and_ssl_error_reporting(self):
-        import bundled_tls, ssl
+        import bundled_tls, ssl, sys
         from types import SimpleNamespace
         with tempfile.TemporaryDirectory() as folder:
-            ca_file=Path(folder)/'cacert.pem'
+            ca_file=Path(folder)/'system_cacert.pem'
+            certifi_file=Path(folder)/'certifi_cacert.pem'
             ca_file.write_text('-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n',encoding='utf-8')
+            certifi_file.write_text('-----BEGIN CERTIFICATE-----\nMIIC\n-----END CERTIFICATE-----\n',encoding='utf-8')
             old_ssl_env=os.environ.pop('SSL_CERT_FILE',None)
             try:
                 fake_paths=SimpleNamespace(cafile=str(Path(folder)/'missing.pem'))
-                with patch('bundled_tls.sys.platform','darwin'), \
+                with patch.dict(sys.modules,{'certifi':None}), \
+                     patch('bundled_tls.sys.platform','darwin'), \
                      patch('bundled_tls.ssl.get_default_verify_paths',return_value=fake_paths), \
                      patch('bundled_tls.MACOS_CA_CANDIDATES',(str(ca_file),)):
                     found=bundled_tls.ensure_ca_bundle()
                 self.assertEqual(found,str(ca_file))
                 self.assertEqual(os.environ.get('SSL_CERT_FILE'),str(ca_file))
+
+                os.environ.pop('SSL_CERT_FILE',None)
+                with patch.dict(sys.modules,{'certifi':SimpleNamespace(where=lambda:str(certifi_file))}), \
+                     patch('bundled_tls.sys.platform','darwin'), \
+                     patch('bundled_tls.ssl.get_default_verify_paths',return_value=fake_paths), \
+                     patch('bundled_tls.MACOS_CA_CANDIDATES',(str(ca_file),)):
+                    found_certifi=bundled_tls.ensure_ca_bundle()
+                self.assertEqual(found_certifi,str(certifi_file))
+                self.assertEqual(os.environ.get('SSL_CERT_FILE'),str(certifi_file))
             finally:
                 os.environ.pop('SSL_CERT_FILE',None)
                 if old_ssl_env is not None:os.environ['SSL_CERT_FILE']=old_ssl_env
