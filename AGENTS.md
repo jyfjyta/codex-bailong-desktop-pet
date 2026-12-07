@@ -28,9 +28,10 @@
 - 解码器取消不得在GUI线程join，队列按实例隔离；帧时钟使用高精度perf_counter，不与业务monotonic绝对值混算。保留原动作尾部与完成优先级。
 - 动画放Release，资源发布工作流仅手动触发；只允许已验证的公开基包和内容哈希匹配的输入，不能发布半包。
 
-## 二开版发版与更新规范
+## 二开版开发、发版与本地更新规范
 
-- 每次代码更改并准备发版时，必须先递增 `app/version.py` 中的版本号（第三段满十进位，例如 `1.0.3` → `1.0.4` → `1.0.9` → `1.1.0`），确保应用内「检查更新」能够准确识别新版本。
-- 同步更新 `.github/workflows/release-build.yml` 中的默认 `tag`、`release_version` 与 `release-notes.md` 当期变更说明，再推送 `main` 并触发双端构建，保证每次 Release 产出完整 5 件套（`bailong-desktop-pet-<ver>-macos-arm64.dmg`、`.dmg.sha256`、`bailong-desktop-pet-<ver>-windows-x64.zip`、`.zip.sha256`、`SHA256SUMS.txt`）。
+- **协作交付边界**：日常迭代仅负责验证并提交/推送代码，以及直接构建更新本机 `/Applications/小白龙.app`；除非用户明确要求公开发版，不主动触发 GitHub Release 工作流或测试线上自动更新。本仓库架构与维护操作详参 `docs/PROJECT_GUIDE.md`。
+- 每次代码迭代升级时，递增 `app/version.py` 中的版本号（第三段满十进位，例如 `1.0.3` → `1.0.4` → `1.0.9` → `1.1.0`），确保版本可追溯且应用内「检查更新」能够准确识别。
+- 同步更新 `.github/workflows/release-build.yml` 中的默认 `tag`、`release_version` 与 `release-notes.md` 当期变更说明，确保在用户明确指示触发双端 Release 时可产出完整 5 件套（`bailong-desktop-pet-<ver>-macos-arm64.dmg`、`.dmg.sha256`、`bailong-desktop-pet-<ver>-windows-x64.zip`、`.zip.sha256`、`SHA256SUMS.txt`）。
 - 应用内软件更新源（`app/app_updates.py` 中的 `REPOSITORY`）固定指向 `jyfjyta/codex-bailong-desktop-pet`；经典全尺寸白龙动画包（`MATERIAL_REPOSITORY`）继续保留指向原作者 `Wunsch2048/codex-bailong-desktop-pet`。
-- 严禁将个人或本地代码签名证书标识写入或提交到 Git 仓库。
+- 本机打包优先动态选用钥匙串中的 `Apple Development` 证书签名以保持 macOS 输入监控权限稳定；严禁将个人或本地代码签名证书 SHA-1、个人姓名写入或提交到 Git 仓库。

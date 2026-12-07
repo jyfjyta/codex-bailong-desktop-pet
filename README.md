@@ -7,7 +7,7 @@
 > **致谢与项目来源（Upstream Attribution）**  
 > 本仓库是在原项目 **[Wunsch2048/codex-bailong-desktop-pet](https://github.com/Wunsch2048/codex-bailong-desktop-pet)**（作者：**[Wunsch2048](https://github.com/Wunsch2048)**，基于 **[jingh12312-rgb/bailong-desktop-pet](https://github.com/jingh12312-rgb/bailong-desktop-pet)** 持续演进）以及 **[Kki1ds/codex-bailong-desktop-pet](https://github.com/Kki1ds/codex-bailong-desktop-pet)** 的 macOS 社区移植版（`1.0.1-mac.1`）基础上二次开发维护的增强分支。核心桌面宠物框架、白龙角色资产、Codex 面板与统计日报体系均源自上游原作者，完整版权与授权边界见 [NOTICE.md](NOTICE.md)。
 
-**[下载最新版本（Releases）](https://github.com/jyfjyta/codex-bailong-desktop-pet/releases)** | **[原项目（Wunsch2048）](https://github.com/Wunsch2048/codex-bailong-desktop-pet)** | [macOS 移植说明](docs/MACOS.md) | [开发与构建说明](docs/DEVELOPMENT.md) | [来源与授权](NOTICE.md)
+**[下载最新版本（Releases）](https://github.com/jyfjyta/codex-bailong-desktop-pet/releases)** | **[原项目（Wunsch2048）](https://github.com/Wunsch2048/codex-bailong-desktop-pet)** | [项目完整文档](docs/PROJECT_GUIDE.md) | [macOS 移植说明](docs/MACOS.md) | [开发与构建说明](docs/DEVELOPMENT.md) | [来源与授权](NOTICE.md)
 
 ---
 

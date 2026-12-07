@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to create or update (e.g. v1.0.8)'
+        description: 'Release tag to create or update (e.g. v1.0.9)'
         required: true
-        default: 'v1.0.8'
+        default: 'v1.0.9'
       release_version:
-        description: 'Artifact version label (e.g. 1.0.8)'
+        description: 'Artifact version label (e.g. 1.0.9)'
         required: true
-        default: '1.0.8'
+        default: '1.0.9'
 
 permissions:
   contents: write
@@ -112,21 +112,19 @@ jobs:
 
           ---
 
-          ## v1.0.8 核心升级亮点
+          ## v1.0.9 核心升级亮点
 
-          ### 1. 修复 macOS 打包版应用内「检查更新」与在线商店无法连接 GitHub 的 TLS 证书问题
-          - **随包内置完整 TLS 根证书（`certifi` + 系统 CA 自动回退）**：修复云端打包 `.app` 内 `libcrypto` 默认检索 `/Library/Frameworks/Python.framework/Versions/3.12/etc/openssl/cert.pem` 不存在导致请求 `api.github.com` 与 `github.com` 失败、始终提示「暂时无法连接 GitHub，请稍后重试」的问题；同时在启动时自动配置 `SSL_CERT_FILE` 并惠及在线宠物商店、`material_store` 与状态检测；
-          - **补强 macOS 系统代理识别与证书错误提示**：当仅设置 `NO_PROXY` 环境变量时自动合并 macOS 系统网络代理设置（`_scproxy`），并在出现证书异常时给出明确的证书校验提示。
+          ### 1. 内置「星语猫娘（Gemini 娘）」全套 10 表情纯手绘重制（方案 A · 星糖软萌版）
+          - **100% 纯手绘重绘（告别几何拼接与切态变脸）**：10 套打字/互动表情（`idle` / `blink` / `wink` / `starry` / `smug` / `happy` / `angry` / `flustered` / `sleepy` / `shy`）全部从 `1024×1024` 手绘母版像素级锁定外轮廓、下颌线、刘海与星辰领口，实现表情切换 **0% 脸型位移**；
+          - **母版原画分离 · 5 向实时眼神追踪**：直接从手绘母版分离 `bongo_sclera.png` / `bongo_irises.png` / `bongo_eye_frame.png`，保留左玫瑰粉、右蜂蜜金异色亮眸与星辰高光，支持鼠标跟随的 5 向流畅视线转动；
+          - **领口前层重切与纯净交互**：重新切出匹配双肩留空的 `bongo_collar_front.png`（敲键抬爪穿出自然），保持无气泡、无点击音效，仅生气飞机耳触发「喵~」漫画字效。
 
-          > **从 v1.0.5 / v1.0.6 升级说明**：由于旧版安装包内置二进制缺少随包 CA 证书，请本次手动下载下方 `bailong-desktop-pet-1.0.8-macos-arm64.dmg` 并拖入「应用程序」覆盖安装（完整保留全部设置、聊天记录与角色素材）；从 **v1.0.8** 起应用内「检查更新」即可恢复正常一键直连检测与下载。
+          ### 2. 新增完整项目开发与运维文档 `docs/PROJECT_GUIDE.md`
+          - 完整梳理仓库模块架构、Live2D 打字伴侣皮肤制作规范、双 AI 数据源与 macOS 随包 TLS/系统代理机制、版本演进（`v1.0.3`–`v1.0.9`）、测试门禁与本机签名安装流程。
 
-          ### 2. 包含 v1.0.7 / v1.0.6 / v1.0.5 全部核心升级
-          - **内置「星语猫娘」亮眸焕新与纯净交互**：粉金异色猫眼提亮高光、移除违和的浮动对话气泡与点击语音（不回退白龙音效），仅在傲娇生气表情时于耳侧弹出清晰带白边的 `喵~` 飘字；
-          - **在线商店角色按「白龙娘标准」像素级对齐**：自动采样非透明身高与头顶留白，可视身高与面板间距与白龙娘一致（误差 `< 1px`）；
-          - **Antigravity 额度同步升级 + 图形化一键浏览器登录 + Context Meter 兼容**：优先 `agy usage --json`、应用内浏览器授权（不弹命令行黑框），全面兼容 `elviscjn-cjn/antigravity-context-viewer`。
-
-          ### 3. 更新源边界
-          - 软件自更新源保持 `jyfjyta/codex-bailong-desktop-pet`，经典白龙全尺寸动画包按需下载保持指向 `Wunsch2048/codex-bailong-desktop-pet`。
+          ### 3. 包含 v1.0.8 – v1.0.5 全部核心升级与更新源边界
+          - **基础能力汇总**：内置 `certifi` TLS 根证书与系统代理（`_scproxy`）回退解决 macOS 打包版直连 GitHub 问题；在线商店角色按白龙娘标准做视觉身高与面板间距像素级对齐；支持 `agy usage --json` 与应用内图形化浏览器登录、兼容 `elviscjn-cjn/antigravity-context-viewer`；
+          - **更新源边界**：应用自更新仓库保持 `jyfjyta/codex-bailong-desktop-pet`，经典白龙全尺寸动画包按需下载保持指向 `Wunsch2048/codex-bailong-desktop-pet`。
 
           ---
 
@@ -146,11 +144,11 @@ jobs:
 
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload "$TAG" --clobber "$WIN_ZIP" "$WIN_SHA" "$MAC_DMG" "$MAC_SHA" SHA256SUMS.txt --repo "${{ github.repository }}"
-            gh release edit "$TAG" --title "${TAG} · macOS & Windows 双端正式版（修复 macOS 应用内检查更新 GitHub TLS 证书与代理兼容性）" --notes-file release-notes.md --latest --repo "${{ github.repository }}"
+            gh release edit "$TAG" --title "${TAG} · macOS & Windows 双端正式版（星语猫娘全套 10 态纯手绘重制与项目文档完善）" --notes-file release-notes.md --latest --repo "${{ github.repository }}"
           else
             gh release create "$TAG" "$WIN_ZIP" "$WIN_SHA" "$MAC_DMG" "$MAC_SHA" SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
-              --title "${TAG} · macOS & Windows 双端正式版（修复 macOS 应用内检查更新 GitHub TLS 证书与代理兼容性）" \
+              --title "${TAG} · macOS & Windows 双端正式版（星语猫娘全套 10 态纯手绘重制与项目文档完善）" \
               --notes-file release-notes.md \
               --latest
           fi
