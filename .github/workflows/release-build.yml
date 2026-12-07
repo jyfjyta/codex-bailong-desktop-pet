@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to create or update (e.g. v1.1.1)'
+        description: 'Release tag to create or update (e.g. v1.1.2)'
         required: true
-        default: 'v1.1.1'
+        default: 'v1.1.2'
       release_version:
-        description: 'Artifact version label (e.g. 1.1.1)'
+        description: 'Artifact version label (e.g. 1.1.2)'
         required: true
-        default: '1.1.1'
+        default: '1.1.2'
 
 permissions:
   contents: write
@@ -112,17 +112,15 @@ jobs:
 
           ---
 
-          ## v1.1.1 核心升级亮点
+          ## v1.1.2 核心升级亮点
 
-          ### 1. 强化网络下载韧性：自动重试、断点续传与 OpenSSL 3.x EOF 兼容
-          - **修复代理抖动与 OpenSSL 3.x 下载中断（`SSL: UNEXPECTED_EOF_WHILE_READING`）**：在 `app/bundled_tls.py` 启用 `OP_IGNORE_UNEXPECTED_EOF` 并新增瞬态网络错误识别（保持严格证书校验不变）；
-          - **在线角色商店自动重试 + `.stage` 断点续传**：`app/pet_store.py` 针对目录、定义和每个 WebP 精灵表支持指数退避重试与 `Content-Length` 完整性校验，失败时保留 `.stage` 已下载文件，再次点击直接从断点续传；
-          - **经典白龙动画包与应用更新大包 `Range` 断点续传**：`app/material_store.py` 与 `app/app_updates.py` 放宽流式下载超时并在断线后自动通过 `Range: bytes=<offset>-` 续传，彻底避免 618MB/1.08GB 动画包中途重来。
+          ### 1. 「星语猫娘」生气与眨眼表情精细打磨
+          - **恢复「炸毛飞机耳（双虎牙 + 噗气云）」生气态（`angry`）**：在保留 Master A 一致脸型、下颌线与领口的基础上，还原炸毛飞机耳、双尖虎牙、竖瞳与右侧漫画噗气云 (`💨`)，保留仅生气弹出「喵~」的纯净交互；
+          - **修复 `wink` 左眼上方重影睫毛**：扩大左眼闭眼遮罩完整覆盖原立绘上睫毛区域，彻底消除闭眼弧线上方残留的横线重影。
 
-          ### 2. 包含 v1.1.0 – v1.0.5 核心能力与更新源边界
-          - **星语猫娘（Gemini 娘）纯手绘重制（`v1.1.0`）**：10 套打字/互动表情 100% 纯手绘重制、修复 `bongo_collar_front.png` 嘴部横线瑕疵，支持 5 向实时眼神追踪与无气泡/无音效纯净交互；
-          - **完整项目文档 `docs/PROJECT_GUIDE.md`**：梳理模块架构、Live2D 皮肤制作规范、双 AI 数据源与 macOS 随包 TLS/代理机制、版本演进与本地签名构建流程；
-          - **基础能力汇总**：内置 `certifi` TLS 根证书与系统代理（`_scproxy`）回退解决 macOS 打包版直连 GitHub 问题；在线商店角色按白龙娘标准做视觉身高与面板间距像素级对齐；支持 `agy usage --json` 与应用内图形化浏览器登录、兼容 `elviscjn-cjn/antigravity-context-viewer`；
+          ### 2. 包含 v1.1.1 – v1.0.5 全部核心升级与更新源边界
+          - **下载自动重试与断点续传（`v1.1.1`）**：启用 `OP_IGNORE_UNEXPECTED_EOF` 应对 OpenSSL 3.x TLS EOF 抖动，在线角色商店与 618MB/1.08GB 动画/应用更新大包均支持断点续传；
+          - **基础能力汇总**：`star_cat` 100% 纯手绘全 10 态重制与 5 向视线追踪、`docs/PROJECT_GUIDE.md` 完整项目文档、macOS 随包 `certifi` TLS 根证书与系统代理（`_scproxy`）回退、在线商店角色按白龙标准高度对齐、`agy usage --json` 与图形化浏览器登录；
           - **更新源边界**：应用自更新仓库保持 `jyfjyta/codex-bailong-desktop-pet`，经典白龙全尺寸动画包按需下载保持指向 `Wunsch2048/codex-bailong-desktop-pet`。
 
           ---
@@ -143,11 +141,11 @@ jobs:
 
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload "$TAG" --clobber "$WIN_ZIP" "$WIN_SHA" "$MAC_DMG" "$MAC_SHA" SHA256SUMS.txt --repo "${{ github.repository }}"
-            gh release edit "$TAG" --title "${TAG} · macOS & Windows 双端正式版（下载自动重试与断点续传修复）" --notes-file release-notes.md --latest --repo "${{ github.repository }}"
+            gh release edit "$TAG" --title "${TAG} · macOS & Windows 双端正式版（星语猫娘双虎牙生气与眨眼重影修复）" --notes-file release-notes.md --latest --repo "${{ github.repository }}"
           else
             gh release create "$TAG" "$WIN_ZIP" "$WIN_SHA" "$MAC_DMG" "$MAC_SHA" SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
-              --title "${TAG} · macOS & Windows 双端正式版（下载自动重试与断点续传修复）" \
+              --title "${TAG} · macOS & Windows 双端正式版（星语猫娘双虎牙生气与眨眼重影修复）" \
               --notes-file release-notes.md \
               --latest
           fi

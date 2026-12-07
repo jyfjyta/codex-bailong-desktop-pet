@@ -181,7 +181,7 @@ QT_QPA_PLATFORM=offscreen PYTHONPATH=app .venv/bin/python tools/check_program_bo
 
 ---
 
-## 7. 版本演进速查（`v1.0.3` → `v1.1.1`）
+## 7. 版本演进速查（`v1.0.3` → `v1.1.2`）
 
 | 版本 | 核心更新内容 |
 | --- | --- |
@@ -194,3 +194,4 @@ QT_QPA_PLATFORM=offscreen PYTHONPATH=app .venv/bin/python tools/check_program_bo
 | `v1.0.9` | **方案 A** 全套 10 表情 100% 纯手绘重制 `star_cat`（0% 脸型位移 + 5 向原画眼眸分离）与本文档 `docs/PROJECT_GUIDE.md` 上线 |
 | `v1.1.0` | 修复 `star_cat` `bongo_collar_front.png` 顶边偏高及透明边界混黑导致的嘴部横线瑕疵 |
 | `v1.1.1` | 启用 OpenSSL `OP_IGNORE_UNEXPECTED_EOF` 兼容，为角色商店、经典白龙动画包与应用更新增加自动重试与断点续传 |
+| `v1.1.2` | 恢复 `star_cat` 炸毛飞机耳双虎牙+噗气云生气态（`angry`），修复 `wink` 左眼上方残影重影睫毛 |
