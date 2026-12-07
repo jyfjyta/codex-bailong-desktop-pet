@@ -1,7 +1,8 @@
 """Read public releases and stage a verified installer; never install silently."""
 from dataclasses import dataclass,replace
 from pathlib import Path,PurePosixPath
-import hashlib,json,os,re,shutil,sys,urllib.request,urllib.error,urllib.parse,zipfile,time
+import hashlib,json,os,re,shutil,ssl,sys,urllib.request,urllib.error,urllib.parse,zipfile,time
+from bundled_tls import build_https_opener
 
 REPOSITORY='jyfjyta/codex-bailong-desktop-pet'
 MATERIAL_REPOSITORY='Wunsch2048/codex-bailong-desktop-pet'
@@ -106,7 +107,7 @@ class GitHubRedirect(urllib.request.HTTPRedirectHandler):
 def open_url(url,headers=None):
     if not allowed_redirect(url):raise UpdateError('更新地址不受支持')
     request=urllib.request.Request(url,headers={'User-Agent':'Bailong-Desktop-Updater','Accept':'application/vnd.github+json' if url==API else 'application/octet-stream',**(headers or {})})
-    return urllib.request.build_opener(GitHubRedirect()).open(request,timeout=12)
+    return build_https_opener(GitHubRedirect()).open(request,timeout=12)
 
 def check_cancel(cancel):
     if cancel():raise UpdateCancelled('下载已暂停，可稍后继续')
@@ -245,6 +246,12 @@ def check_release(current,opener=open_url,cancel=lambda:False,app_root=None,stat
                 limited=exc.code==429 or exc.headers and exc.headers.get('X-RateLimit-Remaining')=='0'
                 raise UpdateError('GitHub API 检查次数暂时受限，备用下载通道也未连接成功；可在 GitHub 手动下载或稍后重试' if limited else 'GitHub 拒绝更新请求，备用通道也未连接成功；请检查网络后重试') from None
         raise UpdateError('获取更新信息失败，请稍后重试') from None
+    except (ssl.SSLCertVerificationError, ssl.SSLError):
+        raise UpdateError('连接 GitHub 时证书校验失败，请检查系统时间或网络代理后重试') from None
+    except urllib.error.URLError as exc:
+        if isinstance(exc.reason, ssl.SSLError):
+            raise UpdateError('连接 GitHub 时证书校验失败，请检查系统时间或网络代理后重试') from None
+        raise UpdateError('暂时无法连接 GitHub，请稍后重试') from None
     except (OSError,ValueError,UnicodeError):raise UpdateError('暂时无法连接 GitHub，请稍后重试') from None
 
 def cache_paths(root,version):

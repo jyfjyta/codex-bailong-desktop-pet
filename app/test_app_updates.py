@@ -195,5 +195,47 @@ class ControllerTests(unittest.TestCase):
             self.assertEqual(staged_exe.read_bytes(),b'MZportable-bin')
             self.assertEqual((staged_exe.parent/'_internal'/'runtime.dll').read_bytes(),b'DLL-DATA')
 
+    def test_macos_ca_bundle_proxy_merge_and_ssl_error_reporting(self):
+        import bundled_tls, ssl
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as folder:
+            ca_file=Path(folder)/'cacert.pem'
+            ca_file.write_text('-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n',encoding='utf-8')
+            old_ssl_env=os.environ.pop('SSL_CERT_FILE',None)
+            try:
+                fake_paths=SimpleNamespace(cafile=str(Path(folder)/'missing.pem'))
+                with patch('bundled_tls.sys.platform','darwin'), \
+                     patch('bundled_tls.ssl.get_default_verify_paths',return_value=fake_paths), \
+                     patch('bundled_tls.MACOS_CA_CANDIDATES',(str(ca_file),)):
+                    found=bundled_tls.ensure_ca_bundle()
+                self.assertEqual(found,str(ca_file))
+                self.assertEqual(os.environ.get('SSL_CERT_FILE'),str(ca_file))
+            finally:
+                os.environ.pop('SSL_CERT_FILE',None)
+                if old_ssl_env is not None:os.environ['SSL_CERT_FILE']=old_ssl_env
+
+        with patch('bundled_tls.sys.platform','darwin'), \
+             patch('bundled_tls.urllib.request.getproxies_environment',return_value={'no':'localhost'}), \
+             patch('bundled_tls.urllib.request.getproxies_macosx_sysconf',return_value={'http':'http://127.0.0.1:7890','https':'http://127.0.0.1:7890','no':'*.local'}):
+            merged=bundled_tls.effective_proxies()
+        self.assertEqual(merged,{'no':'localhost','http':'http://127.0.0.1:7890','https':'http://127.0.0.1:7890'})
+
+        cert_err=urllib.error.URLError(ssl.SSLCertVerificationError(1,'certificate verify failed'))
+        with patch('app_updates.read_small',side_effect=cert_err):
+            with self.assertRaises(UpdateError) as ctx:
+                check_release('1.0.5')
+        self.assertIn('证书校验失败',str(ctx.exception))
+
+        captured=[]
+        class DummyOpener:
+            def open(self,req,timeout=12):return Response(b'ok')
+        def fake_builder(*handlers):
+            captured.extend(handlers)
+            return DummyOpener()
+        with patch('app_updates.build_https_opener',side_effect=fake_builder):
+            with open_url(API) as resp:
+                self.assertEqual(resp.read(),b'ok')
+        self.assertTrue(any(isinstance(h,GitHubRedirect) for h in captured))
+
 
 if __name__=='__main__':unittest.main()

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -85,6 +86,7 @@ def build(release_version: str | None = None, make_zip: bool = True) -> Path:
         '--hidden-import', 'antigravity_adapter',
         '--hidden-import', 'pet_store',
         '--hidden-import', 'pet_store_ui',
+        *(('--collect-data', 'certifi', '--hidden-import', 'certifi') if importlib.util.find_spec('certifi') is not None else ()),
         *_ssl_runtime_data(),
         str(ROOT / 'app' / 'enhanced.py'),
     ]

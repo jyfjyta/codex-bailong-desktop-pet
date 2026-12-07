@@ -3,7 +3,7 @@
 Every run writes to new build/macos-<version>-<time> and release/macos-<version>-<time>
 folders and never deletes anything, so earlier builds stay in place. --dmg also
 writes a drag-to-Applications disk image and its SHA-256 next to the .app."""
-import argparse,hashlib,json,os,platform,plistlib,subprocess,sys,time
+import argparse,hashlib,importlib.util,json,os,platform,plistlib,subprocess,sys,time
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent
 sys.path.insert(0,str(ROOT/'app'))
@@ -92,6 +92,8 @@ def build(cards_only=False,dmg=False,sign_identity=None,release_version=None):
           '--icon',str(icon(work)),'--distpath',str(dist),'--workpath',str(work/'work'),'--specpath',str(work),'--paths',str(ROOT/'app'),
           '--exclude-module','imageio_ffmpeg','--exclude-module','comtypes','--exclude-module','pefile',
           '--hidden-import','typing_companion','--hidden-import','mac_input_hook','--hidden-import','privacy_guard','--hidden-import','antigravity_adapter','--hidden-import','pet_store','--hidden-import','pet_store_ui']
+    if importlib.util.find_spec('certifi') is not None:
+        args+=['--collect-data','certifi','--hidden-import','certifi']
     for item in DATA:
         source=ROOT/item;args+=['--add-data',f'{source}:{Path(item).parent if source.is_file() else item}']
     if not cards_only:args+=['--add-data',f'{stage}:outputs/白龙桌宠素材']

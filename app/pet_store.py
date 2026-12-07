@@ -9,6 +9,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from bundled_tls import build_https_opener
 from desktop_core import atomic_json
 from desktop_services import validate_character
 from platform_paths import data_dir
@@ -119,7 +120,7 @@ def open_store_url(url: str, timeout: int = STORE_TIMEOUT):
     """Open an HTTPS asset/catalog URL from allowed GitHub raw hosts."""
     if not allowed_store_redirect(url):
         raise ValueError(f'不受信任的商店地址：{url}')
-    opener = urllib.request.build_opener(StoreRedirectHandler())
+    opener = build_https_opener(StoreRedirectHandler())
     request = urllib.request.Request(url, headers={'User-Agent': 'bailong-pet-store/1.0'})
     return opener.open(request, timeout=timeout)
 

@@ -1,7 +1,17 @@
-"""Check the Windows frozen OpenSSL pair before loading Qt or Python TLS."""
+"""Check the Windows frozen OpenSSL pair before loading Qt or Python TLS, and ensure macOS CA & proxy defaults."""
 import ctypes
+import os
+import ssl
 import sys
+import urllib.request
 from pathlib import Path
+
+MACOS_CA_CANDIDATES = (
+    '/etc/ssl/cert.pem',
+    '/private/etc/ssl/cert.pem',
+    '/opt/homebrew/etc/openssl@3/cert.pem',
+    '/usr/local/etc/openssl@3/cert.pem',
+)
 
 OPENSSL_PAIRS = (
     ('libcrypto-3-x64.dll', 'libssl-3-x64.dll'),
@@ -22,7 +32,79 @@ def _pair_present(directory: Path) -> bool:
     return find_openssl_pair(directory) is not None
 
 
+def find_ca_bundle() -> str | None:
+    """Locate a readable CA certificate bundle for TLS on non-Windows systems."""
+    env_ca = os.environ.get('SSL_CERT_FILE')
+    if env_ca and Path(env_ca).is_file():
+        return env_ca
+    if sys.platform == 'win32':
+        return None
+    default_ca = ssl.get_default_verify_paths().cafile
+    if default_ca and Path(default_ca).is_file():
+        return default_ca
+    try:
+        import certifi
+        certifi_ca = certifi.where()
+        if certifi_ca and Path(certifi_ca).is_file():
+            return certifi_ca
+    except Exception:
+        pass
+    for candidate in MACOS_CA_CANDIDATES:
+        if Path(candidate).is_file():
+            return candidate
+    return None
+
+
+def ensure_ca_bundle() -> str | None:
+    """Ensure SSL_CERT_FILE points to a valid CA bundle on non-Windows hosts."""
+    ca = find_ca_bundle()
+    if sys.platform != 'win32' and ca:
+        env_ca = os.environ.get('SSL_CERT_FILE')
+        if not (env_ca and Path(env_ca).is_file()):
+            os.environ['SSL_CERT_FILE'] = ca
+    return ca
+
+
+def default_ssl_context() -> ssl.SSLContext:
+    """Build a standard verifying SSLContext backed by an available CA bundle."""
+    ca = ensure_ca_bundle()
+    return ssl.create_default_context(cafile=ca) if ca else ssl.create_default_context()
+
+
+def effective_proxies() -> dict[str, str] | None:
+    """Return merged macOS sysconf proxies when NO_PROXY alone would suppress _scproxy."""
+    env_p = urllib.request.getproxies_environment()
+    if 'http' in env_p or 'https' in env_p:
+        return None
+    if sys.platform == 'darwin' and env_p:
+        try:
+            sys_p = urllib.request.getproxies_macosx_sysconf()
+        except Exception:
+            return None
+        merged = dict(env_p)
+        for key in ('http', 'https'):
+            if key in sys_p:
+                merged[key] = sys_p[key]
+        if 'no' not in merged and 'no' in sys_p:
+            merged['no'] = sys_p['no']
+        if 'http' in merged or 'https' in merged:
+            return merged
+    return None
+
+
+def build_https_opener(*handlers) -> urllib.request.OpenerDirector:
+    """Build a urllib OpenerDirector with verified CA bundle and effective proxy config."""
+    items = []
+    proxies = effective_proxies()
+    if proxies is not None:
+        items.append(urllib.request.ProxyHandler(proxies))
+    items.append(urllib.request.HTTPSHandler(context=default_ssl_context()))
+    items.extend(handlers)
+    return urllib.request.build_opener(*items)
+
+
 def check_startup() -> bool:
+    ensure_ca_bundle()
     if sys.platform != 'win32' or not getattr(sys, 'frozen', False):
         return True
     directory = Path(sys.executable).resolve().parent
