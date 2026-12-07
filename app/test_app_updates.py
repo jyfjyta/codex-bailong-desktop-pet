@@ -228,7 +228,7 @@ class ControllerTests(unittest.TestCase):
 
         with patch('bundled_tls.sys.platform','darwin'), \
              patch('bundled_tls.urllib.request.getproxies_environment',return_value={'no':'localhost'}), \
-             patch('bundled_tls.urllib.request.getproxies_macosx_sysconf',return_value={'http':'http://127.0.0.1:7890','https':'http://127.0.0.1:7890','no':'*.local'}):
+             patch('bundled_tls.urllib.request.getproxies_macosx_sysconf',return_value={'http':'http://127.0.0.1:7890','https':'http://127.0.0.1:7890','no':'*.local'},create=True):
             merged=bundled_tls.effective_proxies()
         self.assertEqual(merged,{'no':'localhost','http':'http://127.0.0.1:7890','https':'http://127.0.0.1:7890'})
 
