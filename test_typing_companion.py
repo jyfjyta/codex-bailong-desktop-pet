@@ -6,6 +6,7 @@ import math
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -896,7 +897,7 @@ class TypingCompanionTests(unittest.TestCase):
         r.set_skin('star_cat', star_cat['dir'], cat_meta)
         r.reset_transient(10.0)
 
-        # 1) Ear zone priority over head & sustained >1.2s ear stroke -> angry + hiss particle + poke_hiss
+        # 1) Ear zone priority over head & sustained >1.2s ear stroke -> angry + meow particle + poke_hiss
         ear_lx = r.CHAR_ORIGIN_X + 0.290 * r.CHAR_DRAW_W
         ear_ly = r.CHAR_ORIGIN_Y + 0.172 * r.CHAR_DRAW_H
         self.assertEqual(r.hover_zone(ear_lx, ear_ly, COMPANION_W, COMPANION_H), 'ear')
@@ -908,7 +909,8 @@ class TypingCompanionTests(unittest.TestCase):
             r.on_ear_stroke(5.0, 1.0, 10.1 + step_i * 0.25)
         self.assertEqual(r.choose_expression(11.7), 'angry')
         self.assertIn('poke_hiss', r.drain_persona_events())
-        self.assertTrue(any(pt.kind == 'hiss' for pt in r.particles))
+        self.assertTrue(any(pt.kind == 'meow' for pt in r.particles))
+        self.assertFalse(any(pt.kind == 'hiss' for pt in r.particles))
 
         # 2) Two-stage tsundere headpat: 0.22 < pet_energy < 0.62 -> smug + head_tsundere; >= 0.62 -> happy + note + head_purr
         r.reset_transient(20.0)
@@ -921,21 +923,35 @@ class TypingCompanionTests(unittest.TestCase):
         self.assertIn('head_purr', r.drain_persona_events())
         self.assertTrue(any(pt.kind == 'note' for pt in r.particles))
 
-        # 3) Click meow on clicks 1 & 2 (meow particle + 'click'), 3rd click within 6s -> angry + hiss + 'poke_hiss'
+        # 3) Angry-only meow: non-angry clicks (e.g. wink) do NOT emit meow; 3rd click within 6s escalates to angry + meow
         r.reset_transient(30.0)
+        r.set_trigger_expressions({'click': 'wink'})
         r.drain_persona_events()
         r.on_pet_click(30.1)
-        self.assertTrue(any(pt.kind == 'meow' for pt in r.particles))
+        self.assertEqual(r.choose_expression(30.2), 'wink')
+        self.assertFalse(any(pt.kind == 'meow' for pt in r.particles))
         self.assertIn('click', r.drain_persona_events())
         r.particles.clear()
         r.on_pet_click(31.5)
-        self.assertTrue(any(pt.kind == 'meow' for pt in r.particles))
+        self.assertEqual(r.choose_expression(31.6), 'wink')
+        self.assertFalse(any(pt.kind == 'meow' for pt in r.particles))
         self.assertIn('click', r.drain_persona_events())
         r.particles.clear()
         r.on_pet_click(33.0)
         self.assertEqual(r.choose_expression(33.1), 'angry')
-        self.assertTrue(any(pt.kind == 'hiss' for pt in r.particles))
+        self.assertTrue(any(pt.kind == 'meow' for pt in r.particles))
+        self.assertFalse(any(pt.kind == 'hiss' for pt in r.particles))
         self.assertIn('poke_hiss', r.drain_persona_events())
+
+        # Default star_cat click='angry' immediately triggers angry + meow particle; manual angry preview also spawns meow
+        r.reset_transient(35.0)
+        r.set_trigger_expressions({'click': 'angry'})
+        r.on_pet_click(35.1)
+        self.assertEqual(r.choose_expression(35.2), 'angry')
+        self.assertTrue(any(pt.kind == 'meow' for pt in r.particles))
+        r.particles.clear()
+        r.trigger_manual_expression('angry', 36.0, 6.0)
+        self.assertTrue(any(pt.kind == 'meow' for pt in r.particles))
 
         # 4) Click trigger='none' suppresses meow/hiss/events completely
         r.reset_transient(40.0)
@@ -946,11 +962,12 @@ class TypingCompanionTests(unittest.TestCase):
         self.assertEqual(r.particles, [])
         self.assertEqual(r.drain_persona_events(), [])
 
-        # 5) Flustered spawns tear particle; drag lift emits drag_lifted; paint renders all particles & custom privacy cleanly
+        # 5) Flustered spawns tear particle ONLY (never meow); drag lift emits drag_lifted; paint renders cleanly
         r.reset_transient(50.0)
         r.drain_persona_events()
         r.trigger_flustered(50.1, 2.5)
         self.assertTrue(any(pt.kind == 'tear' for pt in r.particles))
+        self.assertFalse(any(pt.kind == 'meow' for pt in r.particles))
         r.set_dragging(True, 50.2)
         self.assertIn('drag_lifted', r.drain_persona_events())
         r.set_dragging(False, 50.5)
@@ -1130,26 +1147,30 @@ class TypingCompanionTests(unittest.TestCase):
                 pet.apply_settings({'typing_companion': True, 'tc_skin': 'star_cat', 'sound': True, 'bubble': True, 'commentary': True})
                 tc = pet.ensure_typing_companion()
                 tc.active = True
-                # Real on-disk star_cat persona is loaded with default_triggers['backspace_spam'] == 'flustered'
+                # Real on-disk star_cat persona: angry-only visual '喵~', NO speech bubble lines, NO click audio
                 self.assertEqual(tc.renderer.persona['style'], 'tsundere_cat')
+                self.assertEqual(tc.renderer.persona['click_sound'], '')
+                self.assertEqual(tc.renderer.persona['lines'], {})
+                self.assertIsNone(tc.resolve_click_sound_path())
+                self.assertEqual(tc.renderer.trigger_expressions['click'], 'angry')
                 self.assertEqual(tc.renderer.trigger_expressions['backspace_spam'], 'flustered')
 
                 played: list = []
                 with patch.object(pet_mod.Pet, 'play_click_sound', side_effect=lambda sound_path=None: played.append(sound_path)):
                     pet.single_click()
-                    self.assertEqual(len(played), 1)
-                    self.assertIsNotNone(played[0])
-                    self.assertEqual(Path(played[0]).name, 'meow.wav')
+                    # Silent (does NOT play meow.wav or fall back to Bailong click.wav), angry + '喵~' particle, NO floating bubble
+                    self.assertEqual(played, [])
+                    self.assertEqual(tc.renderer.choose_expression(time.perf_counter()), 'angry')
                     self.assertTrue(any(pt.kind == 'meow' for pt in tc.renderer.particles))
-                    self.assertTrue(tc.speech_bubble.isVisible())
+                    self.assertFalse(tc.speech_bubble.isVisible())
 
-                    # Unrelated apply_options must NOT flush sprite cache, clear click_timestamps, or hide visible speech_bubble
+                    # Unrelated apply_options must NOT flush sprite cache or clear click_timestamps
                     tc.renderer._scaled_cache['sentinel'] = object()
                     prev_clicks = len(tc.renderer.click_timestamps)
                     tc.apply_options(dict(pet.settings, tc_key_bubbles=False))
                     self.assertIn('sentinel', tc.renderer._scaled_cache)
                     self.assertEqual(len(tc.renderer.click_timestamps), prev_clicks)
-                    self.assertTrue(tc.speech_bubble.isVisible())
+                    self.assertFalse(tc.speech_bubble.isVisible())
 
                     # position_bubble triggers speech bubble reposition sync
                     with patch.object(tc, 'reposition_speech_bubble', wraps=tc.reposition_speech_bubble) as spy_repop:

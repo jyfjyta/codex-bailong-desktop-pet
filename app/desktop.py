@@ -413,11 +413,13 @@ class DesktopPet(EnhancedPet):
         self.last_click=None;self.press_feedback=time.monotonic()
         if self.is_typing_companion():
             tc=self.ensure_typing_companion()
-            if (self.settings.get('sound',True)
+            sound_path=tc.resolve_click_sound_path()
+            if (sound_path is not None
+                and self.settings.get('sound',True)
                 and not tc.renderer.privacy_mode
                 and tc.renderer.trigger_expressions.get('click','random')!='none'):
                 self._interaction_sound=True
-                try:self.play_click_sound(tc.resolve_click_sound_path())
+                try:self.play_click_sound(sound_path)
                 finally:self._interaction_sound=False
             tc.on_single_click();return
         pool=self.manifest.get('clickAnimations') or [v for v in self.variants if v['id'] in ('01','08','09','10','11','17','20','26') ] or self.variants or self.idles
@@ -529,7 +531,8 @@ class DesktopPet(EnhancedPet):
         if now>=self.next_talk:
             self.next_talk=now+random.uniform(self.settings['talk_min'],self.settings['talk_max'])
             busy=self.last_activity.get('active',0)>0 or self.last_activity.get('state') in ('working','thinking','responding')
-            if self.settings['self_talk'] and self.settings['talk_lines'] and now>=self.status_hold and (not self.settings['talk_quiet'] or not busy):
+            tc_privacy=bool(self.is_typing_companion() and self.typing_companion is not None and self.typing_companion.renderer.privacy_mode)
+            if not tc_privacy and self.settings['self_talk'] and self.settings['talk_lines'] and now>=self.status_hold and (not self.settings['talk_quiet'] or not busy):
                 use_persona_idle=(
                     self.is_typing_companion()
                     and self.typing_companion is not None

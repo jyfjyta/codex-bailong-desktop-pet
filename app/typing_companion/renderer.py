@@ -874,14 +874,13 @@ class TypingCompanionRenderer:
         return self.ear_energy > 0.18 or prev <= 0.18
 
     def _trigger_cat_hiss(self, now: float, duration: float = 2.8) -> None:
-        """Feisty airplane-ear catgirl hiss with comic '哈!' particle and anger shiver."""
+        """Feisty airplane-ear catgirl angry meow with comic '喵~' particle and anger shiver."""
         self._clear_transient_expressions()
         self.pet_energy = 0.0
         self._head_stage = 0
         self.trigger_angry(now, duration)
         self._expr_changed_at = now
         self.squash_spring.kick(2.4)
-        self._spawn_particle('hiss', *self._fx_anchor('left'))
         self._emit_persona_event('poke_hiss')
 
     def set_privacy_mode(self, active: bool, now: float) -> None:
@@ -950,7 +949,7 @@ class TypingCompanionRenderer:
         self._spawn_particle('heart', *self._fx_anchor('right'))
 
     def trigger_angry(self, now: float, duration: float = 2.8) -> None:
-        """Cute pouty angry Bailong (💢)."""
+        """Cute pouty angry Bailong (💢) — tsundere_cat also emits a crisp comic '喵~'."""
         self.angry_until = max(self.angry_until, now + duration)
         self.happy_until = 0.0
         self.wink_until = 0.0
@@ -958,6 +957,9 @@ class TypingCompanionRenderer:
         self._wake_up(now)
         self.bob_spring.kick(14.0)
         self.pet_lean_spring.kick(random.choice((-0.45, 0.45)))
+        if self._is_tsundere_cat() and not self.privacy_mode:
+            mx, my = self._fx_anchor('right')
+            self._spawn_particle('meow', min(COMPANION_W - 36.0, mx + 6.0), max(46.0, my - 10.0))
 
     def trigger_smug(self, now: float, duration: float = 2.2) -> None:
         """Proud '哼哼' smug smile after finishing a typing burst."""
@@ -1031,10 +1033,12 @@ class TypingCompanionRenderer:
                 self._spawn_particle('heart', 226.0, 68.0)
             elif expr == 'sleepy':
                 self._spawn_particle('zzz', 214.0, 58.0)
+            elif expr == 'angry' and self._is_tsundere_cat():
+                self._spawn_particle('meow', 236.0, 56.0)
             self.bob_spring.kick(-10.0)
 
     def on_pet_click(self, now: float) -> str:
-        """Single click pokes companion -> click meow/hiss for tsundere_cat or configured expression."""
+        """Single click pokes companion -> configured expression (for tsundere_cat default: angry + '喵~')."""
         preset = self.trigger_expressions.get('click', 'random')
         if not preset or preset == 'none':
             return 'none'
@@ -1044,14 +1048,13 @@ class TypingCompanionRenderer:
         if self._is_tsundere_cat() and not self.privacy_mode:
             self.click_timestamps = [t for t in self.click_timestamps if (now - t) <= 6.0]
             self.click_timestamps.append(now)
-            if len(self.click_timestamps) >= 3:
+            if preset != 'angry' and len(self.click_timestamps) >= 3:
                 self.click_timestamps.clear()
                 self._trigger_cat_hiss(now, duration=2.8)
                 return 'angry'
             chosen = self.trigger_by_name(preset, now, 2.2)
             self.bob_spring.kick(-11.0)
             self.squash_spring.kick(-2.2)
-            self._spawn_particle('meow', *self._fx_anchor('right'))
             self._emit_persona_event('click')
             return chosen or 'none'
         chosen = self.trigger_by_name(preset, now, 2.2)
@@ -2611,16 +2614,20 @@ class TypingCompanionRenderer:
         painter.restore()
 
     def _draw_comic_word_particle(self, painter: QPainter, x: float, y: float, text: str, fill_hex: str, life: float, rot: float) -> None:
-        scale = 0.85 + (1.0 - max(0.0, min(1.0, life))) * 0.25
-        f = QFont('PingFang SC')
-        f.setPixelSize(13)
+        scale = 0.90 + (1.0 - max(0.0, min(1.0, life))) * 0.22
+        f = QFont(UI_FONT_FAMILY)
+        f.setPixelSize(14)
         f.setWeight(QFont.Weight.Black)
         painter.save()
         painter.translate(x, y)
         painter.rotate(rot)
         painter.scale(scale, scale)
         painter.setFont(f)
-        for ox, oy in ((-1.1, 0.0), (1.1, 0.0), (0.0, -1.1), (0.0, 1.1), (-0.8, -0.8), (0.8, 0.8)):
+        # Clean bright white outer halo so '喵~' pops crisply over both light and dark wallpapers
+        for ox, oy in ((-2.0, 0.0), (2.0, 0.0), (0.0, -2.0), (0.0, 2.0), (-1.4, -1.4), (1.4, -1.4), (-1.4, 1.4), (1.4, 1.4)):
+            painter.setPen(QColor(255, 255, 255, 235))
+            painter.drawText(QPointF(ox, oy), text)
+        for ox, oy in ((-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)):
             painter.setPen(QColor(LINEART_HEX))
             painter.drawText(QPointF(ox, oy), text)
         painter.setPen(QColor(fill_hex))
@@ -2647,7 +2654,7 @@ class TypingCompanionRenderer:
         if not self.particles:
             return
         p_cfg = self.persona.get('particles') if isinstance(self.persona, dict) else {}
-        f = QFont('PingFang SC')
+        f = QFont(UI_FONT_FAMILY)
         f.setPixelSize(10)
         f.setWeight(QFont.Weight.Bold)
         painter.setFont(f)
@@ -2660,9 +2667,9 @@ class TypingCompanionRenderer:
             elif pt.kind == 'heart':
                 self._draw_anime_heart(painter, pt.x, pt.y, size=5.6)
             elif pt.kind == 'hiss':
-                self._draw_comic_word_particle(painter, pt.x, pt.y, str(p_cfg.get('hiss_text') or '哈!'), '#ff5d8f', pt.life, -10.0)
+                self._draw_comic_word_particle(painter, pt.x, pt.y, str(p_cfg.get('hiss_text') or '喵~'), '#ff6fae', pt.life, -8.0)
             elif pt.kind == 'meow':
-                self._draw_comic_word_particle(painter, pt.x, pt.y, str(p_cfg.get('meow_text') or '喵~'), '#f798bc', pt.life, 8.0)
+                self._draw_comic_word_particle(painter, pt.x, pt.y, str(p_cfg.get('meow_text') or '喵~'), '#ff6fae', pt.life, 8.0)
             elif pt.kind == 'note':
                 painter.setPen(QColor('#8d6fe8'))
                 painter.drawText(QPointF(pt.x, pt.y), str(p_cfg.get('purr_symbol') or '♪'))

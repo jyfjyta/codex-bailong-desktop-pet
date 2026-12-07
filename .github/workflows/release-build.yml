@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to create or update (e.g. v1.0.6)'
+        description: 'Release tag to create or update (e.g. v1.0.7)'
         required: true
-        default: 'v1.0.6'
+        default: 'v1.0.7'
       release_version:
-        description: 'Artifact version label (e.g. 1.0.6)'
+        description: 'Artifact version label (e.g. 1.0.7)'
         required: true
-        default: '1.0.6'
+        default: '1.0.7'
 
 permissions:
   contents: write
@@ -111,16 +111,17 @@ jobs:
 
           ---
 
-          ## v1.0.6 核心升级亮点
+          ## v1.0.7 核心升级亮点
 
-          ### 1. 在线商店角色大小与显示面板位置按「白龙娘标准」像素级对齐
-          - **自动校准角色真实可视身高**：告别固定 `1.20×` 缩放导致的商店角色偏大与角色间高低不一；切换任意商店角色或导入角色时，自动采样待机帧非透明边界并按白龙娘标准（`256px` 画布有效身高 `84.8%`）动态换算基准尺寸，同一缩放比例下 Gemini / Claude 等全套角色可视身高与白龙娘误差 `< 1px`；
-          - **自动消除透明头顶留白，面板紧贴头顶**：优化 `bubble_anchor_rect()` 自动扣减精灵表人物头顶多余透明空气，状态胶囊与展开后的显示面板距角色头顶间距与白龙娘完全一致（不再高高悬空），切回白龙娘本体保持 `100%` 原样不变。
+          ### 1. 内置「星语猫娘」亮眸焕新与纯净交互优化
+          - **粉金异色猫眼全面提亮**：精修星语猫娘全部 8 组含眼立绘及眼球图层，去除原先暗沉灰影、大幅提升粉瞳与金瞳通透亮度与纯白高光，在常规 `0.7×` 桌面缩放下依然明亮灵动且无皮肤/睫毛溢色；
+          - **移除违和的浮动对话气泡**：精简掉突兀的独立对话气泡，避免遮挡桌面或与哭泣等表情错位，整体画面更清爽协调；
+          - **纯净「生气喵一下」视觉特效（无语音）**：移除猫娘点击语音并避免回退播放白龙音效；默认单击直接触发傲娇生气表情并仅在生气状态（含单击、长摸耳朵、AI 报错、拖拽摇晃及手动预览生气）于耳侧弹出带白边描边的清晰 `喵~` 飘字，在浅色与深色壁纸下均清晰易读，其他表情不再误飘 `喵~`；同时补强隐私模式下的静音防打扰保护。
 
-          ### 2. 包含 v1.0.5 全部核心升级
-          - **Antigravity 额度同步升级 + 图形化一键浏览器登录**：优先官方无头 `agy usage --json`、自动识别 `~/.gemini/bin/agy` 与坏脚本容错、精准错误区分与缓存保留，点击未登录卡片改为应用内图形化浏览器授权向导（不再跳转黑框命令行窗口）；
-          - **全面兼容 `elviscjn-cjn/antigravity-context-viewer`（Context Meter）**：自动穿透 `meter-cli-companion.js` 包装脚本、继承免 TUN 本地代理（fail-closed）、零登录共享脱敏本机配额快照，并与 `auto_guard_hook.js` 及 `statusLine` 和平共存；
-          - **内置「星语猫娘」傲娇角色人格引擎 & 全套 11 张瘦脸灵动新立绘**：粉金异色瞳五向眼动追踪、点击「喵~」音效与飘字、两段式摸头顺毛/摸耳哈气/退格瀑布泪/独立贴头小气泡与动态隐私护盾。
+          ### 2. 包含 v1.0.6 / v1.0.5 全部核心升级
+          - **在线商店角色大小与显示面板按「白龙娘标准」像素级对齐**：自动采样非透明身高与头顶留白，同一缩放下商店角色与白龙娘可视身高及面板间距一致（误差 `< 1px`）；
+          - **Antigravity 额度同步升级 + 图形化一键浏览器登录**：优先官方无头 `agy usage --json`、应用内浏览器授权向导（不弹黑框命令行窗口），并全面兼容 `elviscjn-cjn/antigravity-context-viewer`（Context Meter）；
+          - **内置「星语猫娘」瘦脸灵动立绘**：粉金异色瞳五向眼动追踪、两段式摸头顺毛、退格瀑布泪与动态隐私护盾。
 
           ### 3. 更新源边界
           - 软件自更新源保持 `jyfjyta/codex-bailong-desktop-pet`，经典白龙全尺寸动画包按需下载保持指向 `Wunsch2048/codex-bailong-desktop-pet`。
@@ -143,11 +144,11 @@ jobs:
 
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload "$TAG" --clobber "$WIN_ZIP" "$WIN_SHA" "$MAC_DMG" "$MAC_SHA" SHA256SUMS.txt --repo "${{ github.repository }}"
-            gh release edit "$TAG" --title "${TAG} · macOS & Windows 双端正式版（商店角色白龙标准对齐 + Antigravity 额度与 Context Meter 兼容）" --notes-file release-notes.md --latest --repo "${{ github.repository }}"
+            gh release edit "$TAG" --title "${TAG} · macOS & Windows 双端正式版（星语猫娘亮眸焕新 + 纯净生气喵一下无语音）" --notes-file release-notes.md --latest --repo "${{ github.repository }}"
           else
             gh release create "$TAG" "$WIN_ZIP" "$WIN_SHA" "$MAC_DMG" "$MAC_SHA" SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
-              --title "${TAG} · macOS & Windows 双端正式版（商店角色白龙标准对齐 + Antigravity 额度与 Context Meter 兼容）" \
+              --title "${TAG} · macOS & Windows 双端正式版（星语猫娘亮眸焕新 + 纯净生气喵一下无语音）" \
               --notes-file release-notes.md \
               --latest
           fi
