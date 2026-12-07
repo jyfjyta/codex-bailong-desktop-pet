@@ -1,15 +1,17 @@
 """Online pet pack store backed by hunmer/aboutme-pets WebP spritesheets."""
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import shutil
 import threading
+import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from bundled_tls import build_https_opener
+from bundled_tls import build_https_opener, is_transient_network_error
 from desktop_core import atomic_json
 from desktop_services import validate_character
 from platform_paths import data_dir
@@ -19,6 +21,8 @@ RAW_BASE = f'https://raw.githubusercontent.com/{STORE_REPO}/main/'
 CATALOG_URL = f'{RAW_BASE}pets.json'
 STORE_TIMEOUT = 15
 DOWNLOAD_TIMEOUT = 60
+DOWNLOAD_RETRIES = 4
+RETRY_BACKOFF_BASE = 0.5
 ALLOWED_STORE_HOSTS = frozenset({'raw.githubusercontent.com', 'objects.githubusercontent.com', 'github.com'})
 MAX_MANIFEST_ANIMATIONS = 500
 CORE_LIMIT = 24
@@ -125,9 +129,40 @@ def open_store_url(url: str, timeout: int = STORE_TIMEOUT):
     return opener.open(request, timeout=timeout)
 
 
-def _download_json(url: str, timeout: int = STORE_TIMEOUT) -> dict | list:
-    with open_store_url(url, timeout=timeout) as response:
-        return json.loads(response.read().decode('utf-8-sig'))
+def _wait_backoff(attempt: int, cancel: threading.Event | None = None) -> None:
+    delay = RETRY_BACKOFF_BASE * (2 ** max(0, attempt - 1))
+    if delay <= 0:
+        if cancel is not None and cancel.is_set():
+            raise InterruptedError('下载已取消')
+        return
+    if cancel is not None:
+        if cancel.wait(delay):
+            raise InterruptedError('下载已取消')
+    else:
+        time.sleep(delay)
+
+
+def _download_json(
+    url: str,
+    timeout: int = STORE_TIMEOUT,
+    *,
+    retries: int = DOWNLOAD_RETRIES,
+    cancel: threading.Event | None = None,
+) -> dict | list:
+    attempts = max(1, int(retries))
+    for attempt in range(1, attempts + 1):
+        if cancel is not None and cancel.is_set():
+            raise InterruptedError('下载已取消')
+        try:
+            with open_store_url(url, timeout=timeout) as response:
+                return json.loads(response.read().decode('utf-8-sig'))
+        except Exception as exc:
+            if cancel is not None and cancel.is_set():
+                raise InterruptedError('下载已取消') from exc
+            if is_transient_network_error(exc) and attempt < attempts:
+                _wait_backoff(attempt, cancel)
+                continue
+            raise
 
 
 def _download_file(
@@ -136,26 +171,50 @@ def _download_file(
     *,
     cancel: threading.Event | None = None,
     timeout: int = DOWNLOAD_TIMEOUT,
+    retries: int = DOWNLOAD_RETRIES,
 ) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_suffix(dest.suffix + '.part')
-    try:
-        with open_store_url(url, timeout=timeout) as response, part.open('wb') as handle:
-            while True:
-                if cancel is not None and cancel.is_set():
-                    raise InterruptedError('下载已取消')
-                chunk = response.read(65536)
-                if not chunk:
-                    break
-                handle.write(chunk)
-        os.replace(part, dest)
-        return dest
-    finally:
-        if part.exists():
-            try:
-                part.unlink()
-            except OSError:
-                pass
+    attempts = max(1, int(retries))
+    for attempt in range(1, attempts + 1):
+        if cancel is not None and cancel.is_set():
+            raise InterruptedError('下载已取消')
+        try:
+            with open_store_url(url, timeout=timeout) as response, part.open('wb') as handle:
+                raw_len = response.headers.get('Content-Length') if getattr(response, 'headers', None) else None
+                expected_len = int(raw_len) if raw_len and str(raw_len).strip().isdigit() else 0
+                written = 0
+                while True:
+                    if cancel is not None and cancel.is_set():
+                        raise InterruptedError('下载已取消')
+                    chunk = response.read(65536)
+                    if not chunk:
+                        break
+                    handle.write(chunk)
+                    written += len(chunk)
+                if expected_len > 0 and written < expected_len:
+                    raise http.client.IncompleteRead(b'', expected_len - written)
+            os.replace(part, dest)
+            return dest
+        except InterruptedError:
+            if part.exists():
+                try:
+                    part.unlink()
+                except OSError:
+                    pass
+            raise
+        except Exception as exc:
+            if part.exists():
+                try:
+                    part.unlink()
+                except OSError:
+                    pass
+            if cancel is not None and cancel.is_set():
+                raise InterruptedError('下载已取消') from exc
+            if is_transient_network_error(exc) and attempt < attempts:
+                _wait_backoff(attempt, cancel)
+                continue
+            raise
 
 
 def store_cache_dir(state_dir: Path | None = None) -> Path:
@@ -241,13 +300,18 @@ def _merge_animations(manifest_doc: dict, actions_doc: dict | None) -> list[dict
     return merged
 
 
-def fetch_pet_definitions(pet_entry: dict, *, timeout: int = STORE_TIMEOUT) -> dict:
+def fetch_pet_definitions(
+    pet_entry: dict,
+    *,
+    timeout: int = STORE_TIMEOUT,
+    cancel: threading.Event | None = None,
+) -> dict:
     """Fetch manifest.json and actions.json for one pet from aboutme-pets."""
     pet_id = str(pet_entry.get('id') or '').strip()
     manifest_rel = str(pet_entry.get('manifest') or f'pets/{pet_id}/manifest.json')
     manifest_url = _resolve_repo_url(RAW_BASE, manifest_rel)
     manifest_base = manifest_url.rsplit('/', 1)[0] + '/'
-    manifest_doc = _download_json(manifest_url, timeout=timeout)
+    manifest_doc = _download_json(manifest_url, timeout=timeout, cancel=cancel)
     if not isinstance(manifest_doc, dict):
         raise ValueError('角色基础定义格式无效')
 
@@ -255,7 +319,7 @@ def fetch_pet_definitions(pet_entry: dict, *, timeout: int = STORE_TIMEOUT) -> d
     actions_rel = pet_entry.get('actions')
     if actions_rel:
         actions_url = _resolve_repo_url(RAW_BASE, str(actions_rel))
-        loaded = _download_json(actions_url, timeout=timeout)
+        loaded = _download_json(actions_url, timeout=timeout, cancel=cancel)
         if isinstance(loaded, dict):
             actions_doc = loaded
 
@@ -447,7 +511,7 @@ def download_pet_pack(
     pet_id = str(pet_entry.get('id') or '').strip()
     key = character_key_for_pet(pet_id)
     target = characters_root(state_dir) / key
-    definitions = fetch_pet_definitions(pet_entry, timeout=min(timeout, STORE_TIMEOUT))
+    definitions = fetch_pet_definitions(pet_entry, timeout=min(timeout, STORE_TIMEOUT), cancel=cancel)
     selected = select_pet_animations(definitions, tier=tier)
     base_url = str(definitions['baseUrl'])
 
@@ -459,13 +523,18 @@ def download_pet_pack(
     )
 
     stage = characters_root(state_dir) / f'.stage-{key}'
-    if stage.exists():
-        shutil.rmtree(stage, ignore_errors=True)
     stage.mkdir(parents=True, exist_ok=True)
+    for leftover in stage.rglob('*.part'):
+        try:
+            leftover.unlink()
+        except OSError:
+            pass
 
-    # Reuse already-downloaded sheets from target when upgrading core -> full.
+    # Reuse already-downloaded sheets from stage (resume after transient failure)
+    # or target (when upgrading core -> full).
     items_to_fetch = list(selected)
     total = len(items_to_fetch)
+    committed = False
     try:
         for idx, anim in enumerate(items_to_fetch, 1):
             if cancel is not None and cancel.is_set():
@@ -476,7 +545,9 @@ def download_pet_pack(
             existing = target / rel_path
             dest = stage / rel_path
             dest.parent.mkdir(parents=True, exist_ok=True)
-            if existing.is_file() and existing.stat().st_size > 0:
+            if dest.is_file() and dest.stat().st_size > 0:
+                pass
+            elif existing.is_file() and existing.stat().st_size > 0:
                 shutil.copy2(existing, dest)
             else:
                 asset_url = _resolve_repo_url(base_url, rel_path)
@@ -506,6 +577,7 @@ def download_pet_pack(
             if target.exists():
                 target.replace(backup)
             stage.replace(target)
+            committed = True
             if backup.exists():
                 shutil.rmtree(backup, ignore_errors=True)
         except Exception:
@@ -514,7 +586,13 @@ def download_pet_pack(
             raise
     finally:
         if stage.exists():
-            shutil.rmtree(stage, ignore_errors=True)
+            for leftover in stage.rglob('*.part'):
+                try:
+                    leftover.unlink()
+                except OSError:
+                    pass
+            if committed:
+                shutil.rmtree(stage, ignore_errors=True)
 
     return {
         'key': key,
@@ -554,6 +632,9 @@ def remove_pet_pack(pet_id: str, state_dir: Path | None = None) -> bool:
     target = (root / key).resolve()
     if target.parent != root or not target.name.startswith('aboutme-'):
         raise ValueError('无效的商店角色目录')
+    stage = (root / f'.stage-{key}').resolve()
+    if stage.parent == root and stage.exists():
+        shutil.rmtree(stage, ignore_errors=True)
     if not target.exists():
         return False
     shutil.rmtree(target)

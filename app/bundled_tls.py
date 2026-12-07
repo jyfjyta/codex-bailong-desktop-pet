@@ -1,8 +1,11 @@
 """Check the Windows frozen OpenSSL pair before loading Qt or Python TLS, and ensure macOS CA & proxy defaults."""
 import ctypes
+import errno
+import http.client
 import os
 import ssl
 import sys
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -68,7 +71,53 @@ def ensure_ca_bundle() -> str | None:
 def default_ssl_context() -> ssl.SSLContext:
     """Build a standard verifying SSLContext backed by an available CA bundle."""
     ca = ensure_ca_bundle()
-    return ssl.create_default_context(cafile=ca) if ca else ssl.create_default_context()
+    ctx = ssl.create_default_context(cafile=ca) if ca else ssl.create_default_context()
+    # OpenSSL 3.x raises SSLEOFError when proxies/CDNs drop the TCP connection
+    # without a TLS close_notify; callers verify Content-Length/SHA-256.
+    ignore_eof = getattr(ssl, 'OP_IGNORE_UNEXPECTED_EOF', 0)
+    if ignore_eof:
+        ctx.options |= ignore_eof
+    return ctx
+
+
+_TRANSIENT_ERRNOS = frozenset(
+    getattr(errno, name, None)
+    for name in ('ECONNRESET', 'ECONNABORTED', 'EPIPE', 'ETIMEDOUT', 'ENETRESET', 'EHOSTUNREACH', 'ENETUNREACH')
+    if getattr(errno, name, None) is not None
+)
+
+
+def is_transient_network_error(exc: BaseException) -> bool:
+    """Return True for retryable TLS/socket disconnects, never for HTTP or cert verification errors."""
+    if isinstance(exc, (urllib.error.HTTPError, ssl.SSLCertVerificationError)):
+        return False
+    if isinstance(exc, urllib.error.URLError):
+        reason = exc.reason
+        if isinstance(reason, ssl.SSLCertVerificationError):
+            return False
+        if isinstance(reason, BaseException):
+            return is_transient_network_error(reason)
+        return True
+    if isinstance(
+        exc,
+        (
+            ssl.SSLEOFError,
+            TimeoutError,
+            ConnectionResetError,
+            ConnectionAbortedError,
+            BrokenPipeError,
+            http.client.IncompleteRead,
+            http.client.RemoteDisconnected,
+        ),
+    ):
+        return True
+    if isinstance(exc, ssl.SSLError):
+        msg = str(exc).lower()
+        if any(token in msg for token in ('eof', 'unexpected_eof', 'reset', 'timed out')):
+            return True
+        if getattr(exc, 'errno', None) in _TRANSIENT_ERRNOS:
+            return True
+    return False
 
 
 def effective_proxies() -> dict[str, str] | None:

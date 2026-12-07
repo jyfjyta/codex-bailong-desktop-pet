@@ -2,12 +2,15 @@
 from dataclasses import dataclass,replace
 from pathlib import Path,PurePosixPath
 import hashlib,json,os,re,shutil,ssl,sys,urllib.request,urllib.error,urllib.parse,zipfile,time
-from bundled_tls import build_https_opener
+from bundled_tls import build_https_opener,is_transient_network_error
 
 REPOSITORY='jyfjyta/codex-bailong-desktop-pet'
 MATERIAL_REPOSITORY='Wunsch2048/codex-bailong-desktop-pet'
 API='https://api.github.com/repos/'+REPOSITORY+'/releases/latest'
 MAX_PACKAGE=2_147_483_647
+OPEN_RETRIES=3
+ARCHIVE_RETRIES=4
+RETRY_BACKOFF_BASE=0.5
 class UpdateError(Exception):pass
 class UpdateCancelled(UpdateError):pass
 class NoRelease(UpdateError):pass
@@ -104,10 +107,18 @@ class GitHubRedirect(urllib.request.HTTPRedirectHandler):
         if not allowed_redirect(newurl):raise UpdateError('更新下载被重定向到未识别的地址')
         return super().redirect_request(req,fp,code,msg,headers,newurl)
 
-def open_url(url,headers=None):
+def open_url(url,headers=None,timeout=30):
     if not allowed_redirect(url):raise UpdateError('更新地址不受支持')
-    request=urllib.request.Request(url,headers={'User-Agent':'Bailong-Desktop-Updater','Accept':'application/vnd.github+json' if url==API else 'application/octet-stream',**(headers or {})})
-    return build_https_opener(GitHubRedirect()).open(request,timeout=12)
+    attempts=max(1,int(OPEN_RETRIES))
+    for attempt in range(1,attempts+1):
+        request=urllib.request.Request(url,headers={'User-Agent':'Bailong-Desktop-Updater','Accept':'application/vnd.github+json' if url==API else 'application/octet-stream',**(headers or {})})
+        try:
+            return build_https_opener(GitHubRedirect()).open(request,timeout=timeout)
+        except Exception as exc:
+            if is_transient_network_error(exc) and attempt<attempts:
+                if RETRY_BACKOFF_BASE>0:time.sleep(RETRY_BACKOFF_BASE*attempt)
+                continue
+            raise
 
 def check_cancel(cancel):
     if cancel():raise UpdateCancelled('下载已暂停，可稍后继续')
@@ -246,11 +257,15 @@ def check_release(current,opener=open_url,cancel=lambda:False,app_root=None,stat
                 limited=exc.code==429 or exc.headers and exc.headers.get('X-RateLimit-Remaining')=='0'
                 raise UpdateError('GitHub API 检查次数暂时受限，备用下载通道也未连接成功；可在 GitHub 手动下载或稍后重试' if limited else 'GitHub 拒绝更新请求，备用通道也未连接成功；请检查网络后重试') from None
         raise UpdateError('获取更新信息失败，请稍后重试') from None
-    except (ssl.SSLCertVerificationError, ssl.SSLError):
+    except ssl.SSLCertVerificationError:
         raise UpdateError('连接 GitHub 时证书校验失败，请检查系统时间或网络代理后重试') from None
+    except ssl.SSLError:
+        raise UpdateError('连接 GitHub 时网络传输中断，请检查网络代理后重试') from None
     except urllib.error.URLError as exc:
-        if isinstance(exc.reason, ssl.SSLError):
+        if isinstance(exc.reason, ssl.SSLCertVerificationError):
             raise UpdateError('连接 GitHub 时证书校验失败，请检查系统时间或网络代理后重试') from None
+        if isinstance(exc.reason, ssl.SSLError):
+            raise UpdateError('连接 GitHub 时网络传输中断，请检查网络代理后重试') from None
         raise UpdateError('暂时无法连接 GitHub，请稍后重试') from None
     except (OSError,ValueError,UnicodeError):raise UpdateError('暂时无法连接 GitHub，请稍后重试') from None
 
@@ -278,25 +293,40 @@ def download_archive(release,paths,progress=lambda *a:None,cancel=lambda:False,o
     if not archive.exists():
         offset=part.stat().st_size if part.exists() else 0
         if offset>release.size:part.unlink();offset=0
-        if offset<release.size:
-            check_cancel(cancel);progress(offset,release.size,'downloading')
-            with opener(release.download_url,{'Range':f'bytes={offset}-'} if offset else {}) as response:
-                status=getattr(response,'status',200)
-                if offset and status==206:
-                    match=re.fullmatch(r'bytes (\d+)-(\d+)/(\d+)',response.headers.get('Content-Range',''))
-                    if not match or int(match[1])!=offset or int(match[3])!=release.size:raise UpdateError('续传响应异常，请稍后重试')
-                elif status==200:offset=0
-                else:raise UpdateError('下载响应异常，请稍后重试')
-                mode='ab' if offset else 'wb';last=0.;progress(offset,release.size,'downloading')
-                with part.open(mode) as output:
-                    while True:
-                        check_cancel(cancel);chunk=response.read(256*1024)
-                        if not chunk:break
-                        offset+=len(chunk)
-                        if offset>release.size:raise UpdateError('下载文件大小与发布信息不一致')
-                        output.write(chunk);now=time.monotonic()
-                        if now-last>=.2:progress(offset,release.size,'downloading');last=now
-            if offset!=release.size:raise UpdateError('下载未完成，可稍后继续')
+        no_progress=0
+        while offset<release.size:
+            before=offset;status=200;check_cancel(cancel);progress(offset,release.size,'downloading')
+            try:
+                with opener(release.download_url,{'Range':f'bytes={offset}-'} if offset else {}) as response:
+                    status=getattr(response,'status',200)
+                    if offset and status==206:
+                        match=re.fullmatch(r'bytes (\d+)-(\d+)/(\d+)',response.headers.get('Content-Range',''))
+                        if not match or int(match[1])!=offset or int(match[3])!=release.size:raise UpdateError('续传响应异常，请稍后重试')
+                    elif status==200:offset=0
+                    else:raise UpdateError('下载响应异常，请稍后重试')
+                    mode='ab' if offset else 'wb';last=0.;progress(offset,release.size,'downloading')
+                    with part.open(mode) as output:
+                        while True:
+                            check_cancel(cancel);chunk=response.read(256*1024)
+                            if not chunk:break
+                            offset+=len(chunk)
+                            if offset>release.size:raise UpdateError('下载文件大小与发布信息不一致')
+                            output.write(chunk);now=time.monotonic()
+                            if now-last>=.2:progress(offset,release.size,'downloading');last=now
+            except (UpdateCancelled,UpdateError):raise
+            except Exception as exc:
+                if not is_transient_network_error(exc):raise
+                if offset>before:no_progress=0;continue
+                no_progress+=1
+                if no_progress>=ARCHIVE_RETRIES:raise UpdateError('下载未完成，可稍后继续') from None
+                if RETRY_BACKOFF_BASE>0:time.sleep(RETRY_BACKOFF_BASE*no_progress)
+                continue
+            if offset<release.size:
+                if before>0 and status==200:raise UpdateError('下载未完成，可稍后继续')
+                if offset>before:no_progress=0;continue
+                no_progress+=1
+                if no_progress>=ARCHIVE_RETRIES:raise UpdateError('下载未完成，可稍后继续')
+                if RETRY_BACKOFF_BASE>0:time.sleep(RETRY_BACKOFF_BASE*no_progress)
         progress(release.size,release.size,'verifying')
         if digest_file(part,cancel)!=release.sha256:
             part.unlink(missing_ok=True);raise UpdateError('安装包校验未通过，请重新下载')

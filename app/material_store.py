@@ -1,9 +1,13 @@
 """Immutable, content-addressed built-in materials, independent of app versions."""
-import hashlib,json,os,shutil,stat,tempfile,uuid,zipfile
+import hashlib,json,os,re,shutil,stat,tempfile,time,uuid,zipfile
 from pathlib import Path,PurePosixPath
 from urllib.error import HTTPError,URLError
 from desktop_core import atomic_json
+from bundled_tls import is_transient_network_error
 from app_updates import open_url,UpdateCancelled
+
+MATERIAL_RETRIES=5
+RETRY_BACKOFF_BASE=0.5
 
 class MaterialError(ValueError):pass
 
@@ -148,26 +152,83 @@ class MaterialStore:
         url=spec.get('url',expected)
         if url!=expected:raise MaterialError('高清素材下载地址无效')
         self.cache.mkdir(parents=True,exist_ok=True)
-        # A single fresh transaction; incomplete downloads are discarded on cancel.
+        partial=self.cache/f".partial-{tier}-{spec['id']}.zip"
+        # A single fresh transaction; user cancel discards partial, transient network drops resume via Range.
         with tempfile.TemporaryDirectory(prefix='download-',dir=self.cache) as work:
-            work=Path(work);archive=work/'materials.zip';stage=work/'extracted';stage.mkdir()
+            work=Path(work);archive=partial;stage=work/'extracted';stage.mkdir()
             maximum=spec['bytes']+len(spec['files'])*4096+1024*1024
-            try:
-                response=(opener or open_url)(url,{'Accept':'application/octet-stream'})
-                with response,archive.open('wb') as output:
-                    total=int(response.headers.get('Content-Length','0'));done=0
-                    if total<0 or total>maximum:raise MaterialError('素材下载大小异常')
-                    while data:=response.read(256*1024):
-                        cancelled(cancel);done+=len(data)
-                        if done>maximum:raise MaterialError('素材下载超出上限')
-                        output.write(data);progress(done,total,'downloading')
-                    if total and done!=total:raise MaterialError('素材下载不完整，请重试')
-            except HTTPError as exc:
-                if exc.code==404:raise MaterialError('这套素材尚未公开发布；本机已有素材和卡片功能仍可使用') from exc
-                raise MaterialError('素材服务暂时不可用，请稍后重试') from exc
-            except (URLError,TimeoutError,OSError) as exc:raise MaterialError('素材下载连接失败，请稍后重试') from exc
+            expected_archive_size=spec.get('archiveBytes')
+            offset=archive.stat().st_size if archive.is_file() else 0
+            if offset>maximum or (expected_archive_size and offset>expected_archive_size):
+                archive.unlink(missing_ok=True);offset=0
+            no_progress=0
+            while not (expected_archive_size and offset==expected_archive_size):
+                cancelled(cancel)
+                before=offset;status=200;total=0
+                headers={'Accept':'application/octet-stream'}
+                if offset>0:headers['Range']=f'bytes={offset}-'
+                try:
+                    response=(opener or open_url)(url,headers)
+                    with response:
+                        status=getattr(response,'status',200)
+                        if offset>0 and status==206:
+                            match=re.fullmatch(r'bytes (\d+)-(\d+)/(\d+)',response.headers.get('Content-Range',''))
+                            if not match or int(match[1])!=offset:raise MaterialError('素材续传响应异常，请重试')
+                            total=int(match[3])
+                            if total<=0 or total>maximum:raise MaterialError('素材下载大小异常')
+                            mode='ab'
+                        else:
+                            total=int(response.headers.get('Content-Length','0'))
+                            if total<0 or total>maximum:
+                                archive.unlink(missing_ok=True)
+                                raise MaterialError('素材下载大小异常')
+                            offset=0;mode='wb'
+                        progress(offset,total,'downloading')
+                        with archive.open(mode) as output:
+                            while data:=response.read(256*1024):
+                                cancelled(cancel);offset+=len(data)
+                                if offset>maximum:
+                                    archive.unlink(missing_ok=True)
+                                    raise MaterialError('素材下载超出上限')
+                                output.write(data);progress(offset,total,'downloading')
+                    if total==0 or offset==total:
+                        break
+                    if before>0 and status==200:
+                        archive.unlink(missing_ok=True)
+                        raise MaterialError('素材下载不完整，请重试')
+                    if offset>before:
+                        no_progress=0;continue
+                    no_progress+=1
+                    if no_progress>=MATERIAL_RETRIES:
+                        raise MaterialError('素材下载不完整，已保留进度，请点击重试继续')
+                except UpdateCancelled:
+                    archive.unlink(missing_ok=True)
+                    raise
+                except MaterialError:
+                    raise
+                except HTTPError as exc:
+                    if exc.code==416 and offset>0:
+                        archive.unlink(missing_ok=True);offset=0;continue
+                    if exc.code==404:raise MaterialError('这套素材尚未公开发布；本机已有素材和卡片功能仍可使用') from exc
+                    raise MaterialError('素材服务暂时不可用，请稍后重试') from exc
+                except Exception as exc:
+                    if not is_transient_network_error(exc) and not isinstance(exc,(URLError,TimeoutError,OSError)):
+                        raise
+                    if offset>before:
+                        no_progress=0;continue
+                    no_progress+=1
+                    if no_progress>=MATERIAL_RETRIES:
+                        raise MaterialError('素材下载连接中断，已保留进度，请点击重试继续') from exc
+                    if RETRY_BACKOFF_BASE>0:
+                        delay=RETRY_BACKOFF_BASE*(2**(no_progress-1))
+                        end=time.monotonic()+delay
+                        while time.monotonic()<end:
+                            cancelled(cancel)
+                            time.sleep(min(0.05,max(0.0,end-time.monotonic())))
             cancelled(cancel)
-            if spec.get('archiveSha256') and (archive.stat().st_size!=spec.get('archiveBytes') or hash_file(archive,cancel)!=spec['archiveSha256']):raise MaterialError('动画补丁压缩包校验失败')
+            if spec.get('archiveSha256') and (archive.stat().st_size!=spec.get('archiveBytes') or hash_file(archive,cancel)!=spec['archiveSha256']):
+                archive.unlink(missing_ok=True)
+                raise MaterialError('动画补丁压缩包校验失败')
             try:
                 with zipfile.ZipFile(archive) as z:
                     expected_files={f['path']:f for f in spec['files']};infos=z.infolist()
@@ -183,7 +244,10 @@ class MaterialStore:
                                 if count>i.file_size:raise MaterialError('解压大小异常')
                                 dst.write(data)
                 self.verify(stage,tier,cancel,progress);self._receipt(stage,tier);cancelled(cancel);self._commit(stage,root,tier)
-            except (zipfile.BadZipFile,RuntimeError) as exc:raise MaterialError('素材压缩包无效') from exc
+            except (zipfile.BadZipFile,RuntimeError) as exc:
+                archive.unlink(missing_ok=True)
+                raise MaterialError('素材压缩包无效') from exc
+            archive.unlink(missing_ok=True)
         return root
 
     def activate(self,tier,root):

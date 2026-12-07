@@ -515,5 +515,140 @@ class SpritesheetAndStoreTests(unittest.TestCase):
                     pt.stop()
 
 
+    def test_transient_ssl_eof_retries_and_succeeds(self) -> None:
+        import ssl
+        import urllib.error
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = Path(tmp_dir)
+            sheet_idle = _make_grid_webp(tmp / 'src' / 'idle.webp', fw=64, fh=36, cols=2, count=2)
+            routes = {
+                pet_store.CATALOG_URL: json.dumps({
+                    'schemaVersion': 1,
+                    'pets': [{
+                        'id': 'qwen-pet',
+                        'name': 'Qwen 动作包',
+                        'manifest': 'pets/qwen/manifest.json',
+                    }],
+                }).encode('utf-8'),
+                f'{pet_store.RAW_BASE}pets/qwen/manifest.json': json.dumps({
+                    'schemaVersion': 1,
+                    'id': 'qwen-pet',
+                    'name': 'Qwen 动作包',
+                    'idleAnimationId': 'idle_a',
+                    'animations': [{
+                        'id': 'idle_a',
+                        'name': '待机',
+                        'category': '待机',
+                        'sources': {'webp': 'spritesheet/idle.webp'},
+                        'spritesheet': {'frameWidth': 64, 'frameHeight': 36, 'columns': 2, 'rows': 1, 'frameCount': 2, 'fps': 12},
+                    }],
+                }).encode('utf-8'),
+                f'{pet_store.RAW_BASE}pets/qwen/spritesheet/idle.webp': sheet_idle,
+            }
+            counts: dict[str, int] = {}
+
+            def flaky_open(url: str, timeout: int = 15):
+                counts[url] = counts.get(url, 0) + 1
+                if counts[url] <= 2:
+                    raise urllib.error.URLError(ssl.SSLEOFError(8, 'EOF occurred in violation of protocol'))
+                return FakeResponse(routes[url])
+
+            state_dir = tmp / 'state'
+            with patch.object(pet_store, 'RETRY_BACKOFF_BASE', 0.0), \
+                 patch.object(pet_store, 'open_store_url', side_effect=flaky_open):
+                pets = pet_store.fetch_catalog(state_dir=state_dir)
+                self.assertEqual(len(pets), 1)
+                self.assertEqual(counts[pet_store.CATALOG_URL], 3)
+
+                res = pet_store.download_pet_pack(pets[0], tier='core', state_dir=state_dir)
+                self.assertEqual(res['key'], 'aboutme-qwen-pet')
+                self.assertEqual(counts[f'{pet_store.RAW_BASE}pets/qwen/spritesheet/idle.webp'], 3)
+                self.assertTrue((state_dir / 'characters' / 'aboutme-qwen-pet' / '素材清单.json').is_file())
+
+    def test_download_pet_pack_resumes_from_stage_after_failure(self) -> None:
+        import ssl
+        import urllib.error
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp = Path(tmp_dir)
+            sheet_idle = _make_grid_webp(tmp / 'src' / 'idle.webp', fw=64, fh=36, cols=2, count=2)
+            sheet_click = _make_grid_webp(tmp / 'src' / 'click.webp', fw=64, fh=36, cols=2, count=2)
+            pet_entry = {
+                'id': 'qwen-pet',
+                'name': 'Qwen 动作包',
+                'manifest': 'pets/qwen/manifest.json',
+            }
+            routes = {
+                f'{pet_store.RAW_BASE}pets/qwen/manifest.json': json.dumps({
+                    'schemaVersion': 1,
+                    'id': 'qwen-pet',
+                    'name': 'Qwen 动作包',
+                    'idleAnimationId': 'idle_a',
+                    'animations': [
+                        {
+                            'id': 'idle_a',
+                            'name': '待机',
+                            'category': '待机',
+                            'sources': {'webp': 'spritesheet/idle.webp'},
+                            'spritesheet': {'frameWidth': 64, 'frameHeight': 36, 'columns': 2, 'rows': 1, 'frameCount': 2, 'fps': 12},
+                        },
+                        {
+                            'id': 'click_hi',
+                            'name': '招手',
+                            'category': '点击回应',
+                            'sources': {'webp': 'spritesheet/click.webp'},
+                            'spritesheet': {'frameWidth': 64, 'frameHeight': 36, 'columns': 2, 'rows': 1, 'frameCount': 2, 'fps': 12},
+                        },
+                    ],
+                }).encode('utf-8'),
+                f'{pet_store.RAW_BASE}pets/qwen/spritesheet/idle.webp': sheet_idle,
+                f'{pet_store.RAW_BASE}pets/qwen/spritesheet/click.webp': sheet_click,
+            }
+            fail_click = True
+            fetches: list[str] = []
+
+            def open_with_fail(url: str, timeout: int = 15):
+                fetches.append(url)
+                if fail_click and url.endswith('click.webp'):
+                    raise urllib.error.URLError(ssl.SSLEOFError(8, 'EOF occurred in violation of protocol'))
+                return FakeResponse(routes[url])
+
+            state_dir = tmp / 'state'
+            with patch.object(pet_store, 'RETRY_BACKOFF_BASE', 0.0), \
+                 patch.object(pet_store, 'open_store_url', side_effect=open_with_fail):
+                with self.assertRaises(urllib.error.URLError):
+                    pet_store.download_pet_pack(pet_entry, tier='core', state_dir=state_dir)
+
+                stage_dir = state_dir / 'characters' / '.stage-aboutme-qwen-pet'
+                self.assertTrue((stage_dir / 'spritesheet' / 'idle.webp').is_file())
+
+                fail_click = False
+                fetches.clear()
+                res = pet_store.download_pet_pack(pet_entry, tier='core', state_dir=state_dir)
+                self.assertEqual(res['key'], 'aboutme-qwen-pet')
+                self.assertNotIn(f'{pet_store.RAW_BASE}pets/qwen/spritesheet/idle.webp', fetches)
+                self.assertIn(f'{pet_store.RAW_BASE}pets/qwen/spritesheet/click.webp', fetches)
+                self.assertFalse(stage_dir.exists())
+                self.assertTrue((state_dir / 'characters' / 'aboutme-qwen-pet' / '素材清单.json').is_file())
+
+    def test_cert_verification_error_does_not_retry(self) -> None:
+        import ssl
+        import urllib.error
+
+        calls = 0
+
+        def bad_cert(url: str, timeout: int = 15):
+            nonlocal calls
+            calls += 1
+            raise urllib.error.URLError(ssl.SSLCertVerificationError(1, 'certificate verify failed'))
+
+        with patch.object(pet_store, 'RETRY_BACKOFF_BASE', 0.0), \
+             patch.object(pet_store, 'open_store_url', side_effect=bad_cert):
+            with self.assertRaises(urllib.error.URLError):
+                pet_store._download_json(pet_store.CATALOG_URL)
+        self.assertEqual(calls, 1)
+
+
 if __name__ == '__main__':
     unittest.main()

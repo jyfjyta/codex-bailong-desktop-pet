@@ -249,5 +249,47 @@ class ControllerTests(unittest.TestCase):
                 self.assertEqual(resp.read(),b'ok')
         self.assertTrue(any(isinstance(h,GitHubRedirect) for h in captured))
 
+    def test_ssl_eof_tolerance_transient_classifier_and_archive_resume(self):
+        import bundled_tls, ssl, urllib.error, app_updates
+        ctx=bundled_tls.default_ssl_context()
+        if hasattr(ssl,'OP_IGNORE_UNEXPECTED_EOF'):
+            self.assertTrue(bool(ctx.options & ssl.OP_IGNORE_UNEXPECTED_EOF))
+
+        self.assertTrue(bundled_tls.is_transient_network_error(ssl.SSLEOFError(8,'EOF occurred in violation of protocol')))
+        self.assertTrue(bundled_tls.is_transient_network_error(urllib.error.URLError(ssl.SSLEOFError(8,'EOF'))))
+        self.assertFalse(bundled_tls.is_transient_network_error(ssl.SSLCertVerificationError(1,'certificate verify failed')))
+        self.assertFalse(bundled_tls.is_transient_network_error(urllib.error.URLError(ssl.SSLCertVerificationError(1,'verify failed'))))
+        self.assertFalse(bundled_tls.is_transient_network_error(urllib.error.HTTPError(API,404,'not found',{},None)))
+
+        with tempfile.TemporaryDirectory() as folder:
+            cache=Path(folder)/'updates'
+            exe=b'MZ'+os.urandom(128*1024)
+            buf=io.BytesIO()
+            with zipfile.ZipFile(buf,'w',zipfile.ZIP_STORED) as zf:
+                zf.writestr('release/白龙桌宠-0.7.3-一键部署.exe',exe)
+            arc=buf.getvalue()
+            rel=replace(parse_release(payload()),size=len(arc),sha256=hashlib.sha256(arc).hexdigest())
+            split=len(arc)//2
+            calls=[]
+            class DropResponse(Response):
+                def __init__(self,chunk):
+                    super().__init__(chunk,200);self._raised=False
+                def read(self,n=-1):
+                    out=super().read(n)
+                    if out:return out
+                    if not self._raised:
+                        self._raised=True
+                        raise ssl.SSLEOFError(8,'EOF occurred in violation of protocol')
+                    return b''
+            def flaky_opener(url,headers=None):
+                headers=headers or {};calls.append(dict(headers))
+                if 'Range' not in headers:return DropResponse(arc[:split])
+                offset=int(headers['Range'][6:-1])
+                return Response(arc[offset:],206,{'Content-Range':f'bytes {offset}-{len(arc)-1}/{len(arc)}'})
+            with patch.object(app_updates,'RETRY_BACKOFF_BASE',0.0):
+                staged=stage_installer(rel,cache,opener=flaky_opener)
+            self.assertEqual(staged.read_bytes(),exe)
+            self.assertEqual(calls[1]['Range'],f'bytes={split}-')
+
 
 if __name__=='__main__':unittest.main()

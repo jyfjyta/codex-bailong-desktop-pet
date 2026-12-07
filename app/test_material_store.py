@@ -28,7 +28,7 @@ class MaterialStoreTests(unittest.TestCase):
             self.assertTrue((Path(folder)/'BailongEnhanced/额度查询日志.jsonl').is_file())
             self.assertFalse((Path(folder)/'immutable-program').exists())
     def setUp(self):
-        self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name);self.app=self.root/'app-root';self.state=self.root/'state'
+        self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name).resolve();self.app=self.root/'app-root';self.state=self.root/'state'
         (self.app/'app').mkdir(parents=True);self.state.mkdir();self.source=self.root/'hd';self.source.mkdir()
         self.payload={'素材清单.json':b'{"character":"fixture"}','quality/action.webp':b'high-definition-fixture'}
         self.files=[dict(path=p,bytes=len(data),sha256=hashlib.sha256(data).hexdigest()) for p,data in self.payload.items()]
@@ -135,6 +135,39 @@ class MaterialStoreTests(unittest.TestCase):
         root=self.store.import_hd(self.source);self.store.activate('hd',root)
         (self.base/'quality/action.webp').write_bytes(b'bad')
         with self.assertRaises(MaterialError):self.store.ensure('light')
+        self.assertEqual(self.store.current,'hd')
+    def test_transient_ssl_eof_and_range_resume(self):
+        import ssl
+        import material_store
+        data=self.archive()
+        split=len(data)//2
+        calls=[]
+        class PartialThenEOF(io.BytesIO):
+            def __init__(self,chunk,total):
+                super().__init__(chunk);self.status=200;self.headers={'Content-Length':str(total)};self._raised=False
+            def read(self,n=-1):
+                out=super().read(n)
+                if out:return out
+                if not self._raised:
+                    self._raised=True
+                    raise ssl.SSLEOFError(8,'EOF occurred in violation of protocol')
+                return b''
+        class RangeResponse(io.BytesIO):
+            def __init__(self,chunk,start,total):
+                super().__init__(chunk);self.status=206;self.headers={'Content-Range':f'bytes {start}-{total-1}/{total}'}
+        def opener(url,headers=None):
+            headers=headers or {};calls.append(dict(headers))
+            if 'Range' not in headers:
+                return PartialThenEOF(data[:split],len(data))
+            start=int(headers['Range'][6:-1])
+            return RangeResponse(data[start:],start,len(data))
+        with patch.object(material_store,'RETRY_BACKOFF_BASE',0.0):
+            root=self.store.ensure('hd',opener=opener)
+        self.assertTrue(self.store.available('hd'))
+        self.assertEqual(calls[1]['Range'],f'bytes={split}-')
+        self.assertEqual(list(self.store.cache.glob('download-*')),[])
+        self.assertEqual(list(self.store.cache.glob('.partial-*')),[])
+        self.store.activate('hd',root)
         self.assertEqual(self.store.current,'hd')
 
 if __name__=='__main__':unittest.main()
