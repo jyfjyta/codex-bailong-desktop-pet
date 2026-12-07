@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to create or update (e.g. v1.0.9)'
+        description: 'Release tag to create or update (e.g. v1.1.0)'
         required: true
-        default: 'v1.0.9'
+        default: 'v1.1.0'
       release_version:
-        description: 'Artifact version label (e.g. 1.0.9)'
+        description: 'Artifact version label (e.g. 1.1.0)'
         required: true
-        default: '1.0.9'
+        default: '1.1.0'
 
 permissions:
   contents: write
@@ -112,17 +112,15 @@ jobs:
 
           ---
 
-          ## v1.0.9 核心升级亮点
+          ## v1.1.0 核心升级亮点
 
-          ### 1. 内置「星语猫娘（Gemini 娘）」全套 10 表情纯手绘重制（方案 A · 星糖软萌版）
-          - **100% 纯手绘重绘（告别几何拼接与切态变脸）**：10 套打字/互动表情（`idle` / `blink` / `wink` / `starry` / `smug` / `happy` / `angry` / `flustered` / `sleepy` / `shy`）全部从 `1024×1024` 手绘母版像素级锁定外轮廓、下颌线、刘海与星辰领口，实现表情切换 **0% 脸型位移**；
-          - **母版原画分离 · 5 向实时眼神追踪**：直接从手绘母版分离 `bongo_sclera.png` / `bongo_irises.png` / `bongo_eye_frame.png`，保留左玫瑰粉、右蜂蜜金异色亮眸与星辰高光，支持鼠标跟随的 5 向流畅视线转动；
-          - **领口前层重切与纯净交互**：重新切出匹配双肩留空的 `bongo_collar_front.png`（敲键抬爪穿出自然），保持无气泡、无点击音效，仅生气飞机耳触发「喵~」漫画字效。
+          ### 1. 内置「星语猫娘（Gemini 娘）」全套 10 表情纯手绘重制与领口遮罩修复
+          - **修复 `bongo_collar_front.png` 嘴部横线瑕疵**：将前置领口遮罩严格收束至下颌轮廓以下星辰领口区域（`y >= 318`），并改用纯 Alpha 调制保留原始 RGB，彻底消除此前领口图层顶边半透明混黑导致的贯穿嘴巴/脸颊横线与遮挡问题；
+          - **100% 纯手绘全 10 态重绘（方案 A · 星糖软萌版）**：10 套打字/互动表情（`idle` / `blink` / `wink` / `starry` / `smug` / `happy` / `angry` / `flustered` / `sleepy` / `shy`）全部从 `1024×1024` 手绘母版像素级锁定外轮廓、下颌线、刘海与星辰领口，实现表情切换 **0% 脸型位移**；
+          - **母版原画分离 · 5 向实时眼神追踪**：直接从手绘母版分离 `bongo_sclera.png` / `bongo_irises.png` / `bongo_eye_frame.png`，保留左玫瑰粉、右蜂蜜金异色亮眸与星辰高光，支持鼠标跟随的 5 向流畅视线转动，保持无气泡、无点击音效、仅生气飞机耳触发「喵~」的纯净交互。
 
-          ### 2. 新增完整项目开发与运维文档 `docs/PROJECT_GUIDE.md`
-          - 完整梳理仓库模块架构、Live2D 打字伴侣皮肤制作规范、双 AI 数据源与 macOS 随包 TLS/系统代理机制、版本演进（`v1.0.3`–`v1.0.9`）、测试门禁与本机签名安装流程。
-
-          ### 3. 包含 v1.0.8 – v1.0.5 全部核心升级与更新源边界
+          ### 2. 包含 v1.0.9 – v1.0.5 全部核心升级与更新源边界
+          - **完整项目文档 `docs/PROJECT_GUIDE.md`**：梳理模块架构、Live2D 皮肤制作规范、双 AI 数据源与 macOS 随包 TLS/代理机制、版本演进与本地签名构建流程；
           - **基础能力汇总**：内置 `certifi` TLS 根证书与系统代理（`_scproxy`）回退解决 macOS 打包版直连 GitHub 问题；在线商店角色按白龙娘标准做视觉身高与面板间距像素级对齐；支持 `agy usage --json` 与应用内图形化浏览器登录、兼容 `elviscjn-cjn/antigravity-context-viewer`；
           - **更新源边界**：应用自更新仓库保持 `jyfjyta/codex-bailong-desktop-pet`，经典白龙全尺寸动画包按需下载保持指向 `Wunsch2048/codex-bailong-desktop-pet`。
 
@@ -144,11 +142,11 @@ jobs:
 
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload "$TAG" --clobber "$WIN_ZIP" "$WIN_SHA" "$MAC_DMG" "$MAC_SHA" SHA256SUMS.txt --repo "${{ github.repository }}"
-            gh release edit "$TAG" --title "${TAG} · macOS & Windows 双端正式版（星语猫娘全套 10 态纯手绘重制与项目文档完善）" --notes-file release-notes.md --latest --repo "${{ github.repository }}"
+            gh release edit "$TAG" --title "${TAG} · macOS & Windows 双端正式版（星语猫娘纯手绘重制与领口遮罩修复）" --notes-file release-notes.md --latest --repo "${{ github.repository }}"
           else
             gh release create "$TAG" "$WIN_ZIP" "$WIN_SHA" "$MAC_DMG" "$MAC_SHA" SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
-              --title "${TAG} · macOS & Windows 双端正式版（星语猫娘全套 10 态纯手绘重制与项目文档完善）" \
+              --title "${TAG} · macOS & Windows 双端正式版（星语猫娘纯手绘重制与领口遮罩修复）" \
               --notes-file release-notes.md \
               --latest
           fi

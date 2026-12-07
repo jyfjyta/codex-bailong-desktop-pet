@@ -181,7 +181,7 @@ QT_QPA_PLATFORM=offscreen PYTHONPATH=app .venv/bin/python tools/check_program_bo
 
 ---
 
-## 7. 版本演进速查（`v1.0.3` → `v1.0.9`）
+## 7. 版本演进速查（`v1.0.3` → `v1.1.0`）
 
 | 版本 | 核心更新内容 |
 | --- | --- |
@@ -192,3 +192,4 @@ QT_QPA_PLATFORM=offscreen PYTHONPATH=app .venv/bin/python tools/check_program_bo
 | `v1.0.7` | 提亮 `star_cat` 异色瞳、移除对话气泡与点击语音、保持仅生气触发 `喵~` 字效 |
 | `v1.0.8` | 随包内置 `certifi` TLS 根证书与 macOS `_scproxy` 系统代理回退，修复 GitHub 更新与商店连接 |
 | `v1.0.9` | **方案 A** 全套 10 表情 100% 纯手绘重制 `star_cat`（0% 脸型位移 + 5 向原画眼眸分离）与本文档 `docs/PROJECT_GUIDE.md` 上线 |
+| `v1.1.0` | 修复 `star_cat` `bongo_collar_front.png` 顶边偏高及透明边界混黑导致的嘴部横线瑕疵 |
